@@ -39,14 +39,23 @@ const MEDIA_DIR = process.env.MEDIA_DIR || path.join(__dirname, 'media');
 const STORE_FILE = process.env.STORE_FILE || path.join(__dirname, 'store.json');
 const KEEP_ALIVE = String(process.env.KEEP_ALIVE || 'true').toLowerCase() !== 'false';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'warn';
+// when true, /send always uses DEFAULT_MESSAGE even if BUSY passes its own MSG text
+const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'false').toLowerCase() === 'true';
 
 const DEFAULT_MESSAGE = process.env.DEFAULT_MESSAGE
   ? process.env.DEFAULT_MESSAGE.replace(/\\n/g, '\n')
   : [
-      'Thanks For Shopping - Ma Manasha Saree Kuthir',
+      '\u{1F6CD}\uFE0F *MA MANASHA SAREE KUTHIR* \u{1F6CD}\uFE0F',
       '',
-      'Join Community For Daily Updates:',
-      'https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2',
+      '\u2728 *Thank You for Shopping!* \u2728',
+      '_Your happiness is our priority_ \u{1F496}',
+      '',
+      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
+      '\u{1F4E2} *JOIN OUR COMMUNITY*',
+      '\u{1F449} Daily Updates \u2022 New Arrivals \u2022 Offers',
+      '\u{1F517} https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2',
+      '',
+      '\u{1F49A} *Ma Manasha Saree Kuthir* \u{1F49A}',
     ].join('\n');
 
 const logger = pino({ level: LOG_LEVEL });
@@ -197,7 +206,7 @@ async function checkWhatsAppJid(jid) {
   }
 }
 
-// Text/media extraction from an incoming WhatsApp message
+// Download an image/sticker from an incoming message and save it to /media
 function extractText(message) {
   if (!message) return '';
   return (
@@ -688,6 +697,7 @@ app.all('/send', async (req, res) => {
   }
 
   if (!message && !imageUrl) message = DEFAULT_MESSAGE;
+  if (FORCE_DEFAULT_MESSAGE) message = DEFAULT_MESSAGE; // override any BUSY MSG text
 
   // connected -> send now
   if (state === 'connected' && sock) {
