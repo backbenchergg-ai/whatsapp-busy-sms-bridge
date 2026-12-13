@@ -68,6 +68,11 @@
   .bar { background:#0b141a; border:1px solid #2a3942; border-radius:999px; height:14px; overflow:hidden; margin-top:8px; }
   .bar > div { background:#00a884; height:100%; width:0%; transition:width .4s; }
   #bresult .p-failed-list { font-size:12px; color:#f15c6d; word-break:break-all; }
+  /* unsub list */
+  .urow { display:flex; gap:10px; align-items:center; padding:8px 10px; border:1px solid #2a3942; border-radius:8px; margin-top:6px; background:#0b141a; flex-wrap:wrap; }
+  .urow .unum { font-size:13.5px; font-weight:600; flex:1; min-width:140px; }
+  .urow button { margin:0; padding:7px 12px; font-size:12.5px; }
+  .stopchip { background:#3a1414; color:#f5c33b; font-size:10px; font-weight:700; padding:1px 7px; border-radius:999px; margin-left:6px; }
   .hidden { display:none; }
   .stats { display:flex; gap:10px; margin-top:8px; flex-wrap:wrap; }
   .stat { background:#0b141a; border:1px solid #2a3942; border-radius:10px; padding:8px 14px; font-size:12.5px; color:#8696a0; }
@@ -169,7 +174,7 @@
   <div id="pane-broadcast" class="hidden">
     <div class="card">
       <h2>Broadcast &ndash; All Customers</h2>
-      <p class="muted">Jehetu customer der list BUSY bill pathano + reply asha theke toiri hoy, ei list ekhane dekha jabe: <b id="bcount">0</b> customers.</p>
+      <p class="muted">Jehetu customer der list BUSY bill pathano + reply asha theke toiri hoy, ei list ekhane dekha jabe: <b id="bcount">0</b> customers (receivable: <b id="reachcount">0</b>). STOP kora customer auto-skip hobe.</p>
       <textarea id="bmsg" placeholder="Message (khaali rakle shudhu photo jabe)&#10;Photo + message duto pathate parben."></textarea>
       <input id="bimgurl" placeholder="Photo URL (optional - e.g. https://.../saree.jpg)">
       <div class="row">
@@ -181,6 +186,16 @@
       <div class="bar" id="bbar" style="display:none;"><div id="bbarfill"></div></div>
       <div class="muted" id="bprog"></div>
       <div id="bresult"></div>
+    </div>
+
+    <div class="card">
+      <h2>🚫 Unsubscribed Customers (STOP)</h2>
+      <p class="muted">Customer <b>STOP</b> reply korle auto-unsubscribe hoy &ndash; tar por tar kache BUSY message ar broadcast jay na. Customer abar <b>START</b> reply korle auto-subscribe hoy. Niche theke o manually resubscribe kora jabe.</p>
+      <div class="stats">
+        <div class="stat"><b id="unsubcount">0</b>Unsubscribed</div>
+        <div class="stat"><b id="reachcount2">0</b>Receivable</div>
+      </div>
+      <div id="unsublist" style="margin-top:10px;"><div class="empty" style="padding:14px;">Ekhono keu STOP pathay nii.</div></div>
     </div>
   </div>
 
@@ -214,7 +229,7 @@ function showTab(t) {
   });
   if (t === 'logs') refreshLogs();
   if (t === 'chats') refreshChats();
-  if (t === 'broadcast') pollBroadcastStatus();
+  if (t === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); }
 }
 
 function fmtTime(iso) {
@@ -324,10 +339,11 @@ function renderChatList() {
   var html = '';
   cs.forEach(function (c) {
     var initial = (c.name || c.number || '?').charAt(0).toUpperCase();
+    var stopChip = c.unsubscribed ? '<span class="stopchip">STOP</span>' : '';
     html += '<div class="citem' + (selectedChat === c.number ? ' sel' : '') + '" onclick="openChat(\'' + esc(c.number) + '\')">'
       + '<div class="cava">' + esc(initial) + '</div>'
       + '<div class="cmeta">'
-      + '<div class="cname">' + esc(c.name || '+' + c.number) + '</div>'
+      + '<div class="cname">' + esc(c.name || '+' + c.number) + stopChip + '</div>'
       + '<div class="clast">' + (c.lastDir === 'out' ? 'You: ' : '') + esc(trunc(c.lastText, 40)) + '</div>'
       + '</div>'
       + (c.unread ? '<div class="unread">' + c.unread + '</div>' : '')
@@ -459,6 +475,9 @@ async function pollBroadcastStatus() {
     var r = await fetch('/broadcast/status', { headers: withKey() });
     var d = await r.json();
     document.getElementById('bcount').textContent = d.customers != null ? d.customers : '0';
+    document.getElementById('reachcount').textContent = d.reachable != null ? d.reachable : '0';
+    document.getElementById('reachcount2').textContent = d.reachable != null ? d.reachable : '0';
+    document.getElementById('unsubcount').textContent = d.unsubscribed != null ? d.unsubscribed : '0';
     var job = d.job;
     var bar = document.getElementById('bbar');
     var fill = document.getElementById('bbarfill');
@@ -521,12 +540,48 @@ async function doBroadcast() {
   }
 }
 
+/* ---------- STOP unsubscribe list ---------- */
+async function refreshUnsub() {
+  try {
+    var r = await fetch('/unsub', { headers: withKey() });
+    var d = await r.json();
+    var box = document.getElementById('unsublist');
+    var list = d.unsubscribed || [];
+    document.getElementById('unsubcount').textContent = d.count != null ? d.count : list.length;
+    if (!list.length) {
+      box.innerHTML = '<div class="empty" style="padding:14px;">Ekhono keu STOP pathay nii.</div>';
+      return;
+    }
+    var html = '';
+    list.forEach(function (u) {
+      html += '<div class="urow">'
+        + '<span class="unum">🚫 +' + esc(u.number) + '</span>'
+        + '<span class="muted" style="font-size:11px;">' + esc(fmtTime(u.time)) + '</span>'
+        + '<button class="sec" onclick="doResub(\'' + esc(u.number) + '\')">Resubscribe</button>'
+        + '</div>';
+    });
+    box.innerHTML = html;
+  } catch (e) {}
+}
+
+async function doResub(number) {
+  try {
+    await fetch('/unsub/remove', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify({ number: number }),
+    });
+    refreshUnsub();
+    pollBroadcastStatus();
+  } catch (e) {}
+}
+
 /* ---------- master poll ---------- */
 setInterval(function () {
   refresh();
   if (activeTab === 'logs') refreshLogs();
   if (activeTab === 'chats') refreshChats();
-  if (activeTab === 'broadcast') pollBroadcastStatus();
+  if (activeTab === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); }
 }, 3000);
 refresh();
 </script>
