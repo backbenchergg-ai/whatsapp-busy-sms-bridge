@@ -7,8 +7,8 @@
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:#0b141a; color:#e9edef; margin:0; padding:24px 16px; }
-  .card { max-width:540px; margin:0 auto 16px; background:#111b21; border:1px solid #222d34; border-radius:14px; padding:20px; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:#0b141a; color:#e9edef; margin:0; padding:16px; }
+  .card { max-width:760px; margin:0 auto 14px; background:#111b21; border:1px solid #222d34; border-radius:14px; padding:18px; }
   h1 { font-size:20px; margin:0 0 4px; }
   h2 { font-size:15px; margin:0 0 8px; }
   .muted { color:#8696a0; font-size:13px; line-height:1.6; }
@@ -18,41 +18,170 @@
   .st-connected { background:#0f2e1d; color:#25d366; }
   .st-logged_out { background:#3a1414; color:#f15c6d; }
   img.qr { width:100%; max-width:320px; display:block; margin:10px auto; border-radius:10px; background:#fff; padding:8px; }
-  input { width:100%; padding:10px 12px; margin:6px 0; border-radius:8px; border:1px solid #2a3942; background:#0b141a; color:#e9edef; font-size:14px; }
+  input, textarea, select { width:100%; padding:10px 12px; margin:6px 0; border-radius:8px; border:1px solid #2a3942; background:#0b141a; color:#e9edef; font-size:14px; font-family:inherit; }
+  textarea { resize:vertical; min-height:70px; }
   button { background:#00a884; border:0; color:#fff; padding:10px 16px; border-radius:8px; font-size:14px; cursor:pointer; margin-top:4px; }
   button.sec { background:#202c33; }
+  button:disabled { opacity:.5; cursor:default; }
   code { background:#0b141a; padding:10px; border-radius:8px; font-size:12px; word-break:break-all; display:block; color:#53bdeb; }
-  .row { display:flex; gap:8px; }
+  .row { display:flex; gap:8px; align-items:center; }
   #result { margin-top:8px; }
+  /* tabs */
+  .tabs { max-width:760px; margin:0 auto 14px; display:flex; gap:6px; }
+  .tab { flex:1; background:#111b21; border:1px solid #222d34; color:#8696a0; padding:10px 6px; border-radius:10px; font-size:13.5px; font-weight:600; cursor:pointer; text-align:center; position:relative; margin-top:0; }
+  .tab.active { background:#0f2e1d; border-color:#00a884; color:#25d366; }
+  .tab .nbadge { position:absolute; top:-6px; right:-6px; background:#f15c6d; color:#fff; font-size:11px; padding:1px 7px; border-radius:999px; display:none; }
+  /* logs */
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:#8696a0; font-weight:600; padding:6px 8px; border-bottom:1px solid #2a3942; }
+  td { padding:7px 8px; border-bottom:1px solid #1b262d; vertical-align:top; word-break:break-word; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:11.5px; font-weight:600; }
+  .p-sent { background:#0f2e1d; color:#25d366; }
+  .p-queued { background:#3a2c10; color:#f5c33b; }
+  .p-failed { background:#3a1414; color:#f15c6d; }
+  .p-blocked { background:#3a1414; color:#f5c33b; }
+  /* chats */
+  .chatwrap { display:grid; grid-template-columns:280px 1fr; gap:12px; min-height:420px; }
+  .chatlist { background:#0b141a; border:1px solid #2a3942; border-radius:10px; overflow-y:auto; max-height:480px; }
+  .citem { padding:10px 12px; border-bottom:1px solid #1b262d; cursor:pointer; display:flex; gap:10px; align-items:center; }
+  .citem:hover, .citem.sel { background:#202c33; }
+  .cava { width:38px; height:38px; border-radius:50%; background:#2a3942; color:#8696a0; display:flex; align-items:center; justify-content:center; font-weight:700; flex-shrink:0; }
+  .cmeta { flex:1; min-width:0; }
+  .cname { font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .clast { font-size:12px; color:#8696a0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .unread { background:#00a884; color:#fff; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; flex-shrink:0; }
+  .chatbox { background:#0b141a; border:1px solid #2a3942; border-radius:10px; display:flex; flex-direction:column; }
+  .chead { padding:10px 14px; border-bottom:1px solid #2a3942; font-weight:600; font-size:14px; }
+  .cmsgs { flex:1; overflow-y:auto; padding:14px; max-height:360px; display:flex; flex-direction:column; gap:6px; }
+  .bub { max-width:78%; padding:8px 12px; border-radius:10px; font-size:13.5px; line-height:1.45; word-break:break-word; }
+  .b-in { align-self:flex-start; background:#202c33; }
+  .b-out { align-self:flex-end; background:#005c4b; }
+  .bub .t { font-size:10.5px; color:#ffffff88; margin-top:3px; text-align:right; }
+  .bub img { max-width:220px; max-height:200px; border-radius:8px; display:block; margin-bottom:4px; }
+  .replybar { border-top:1px solid #2a3942; padding:10px 12px; }
+  .replybar .row { align-items:flex-end; }
+  .replybar button { white-space:nowrap; }
+  .attachlbl { background:#202c33; border-radius:8px; padding:9px 12px; cursor:pointer; font-size:13px; color:#8696a0; white-space:nowrap; }
+  .attachlbl input { display:none; }
+  .empty { color:#8696a0; text-align:center; padding:40px 10px; font-size:13.5px; }
+  /* broadcast */
+  .bar { background:#0b141a; border:1px solid #2a3942; border-radius:999px; height:14px; overflow:hidden; margin-top:8px; }
+  .bar > div { background:#00a884; height:100%; width:0%; transition:width .4s; }
+  #bresult .p-failed-list { font-size:12px; color:#f15c6d; word-break:break-all; }
+  .hidden { display:none; }
+  .stats { display:flex; gap:10px; margin-top:8px; flex-wrap:wrap; }
+  .stat { background:#0b141a; border:1px solid #2a3942; border-radius:10px; padding:8px 14px; font-size:12.5px; color:#8696a0; }
+  .stat b { color:#e9edef; font-size:15px; display:block; }
+  img.prev { max-width:180px; max-height:140px; border-radius:8px; display:none; margin-top:6px; }
+  @media (max-width:640px) {
+    .chatwrap { grid-template-columns:1fr; }
+    .chatlist { max-height:200px; }
+    .tab { font-size:12px; padding:9px 4px; }
+  }
 </style>
 </head>
 <body>
   <div class="card">
     <h1>WhatsApp Gateway</h1>
     <div class="muted">BUSY billing software &rarr; WhatsApp message bridge</div>
-    <p>Status: <span id="badge" class="badge st-starting">Starting&hellip;</span></p>
-    <p class="muted" id="info"></p>
-    <div id="qrbox">
-      <img class="qr" id="qr" alt="WhatsApp QR" hidden>
-      <p class="muted" id="qrtip">Phone-e WhatsApp khulun &rarr; <b>Settings &rarr; Linked devices &rarr; Link a device</b> &rarr; ei QR scan korun. QR auto-refresh hoy.</p>
+    <p>Status: <span id="badge" class="badge st-starting">Starting&hellip;</span>
+       <span class="muted" id="info"></span></p>
+    <div class="stats">
+      <div class="stat"><b id="stc">0</b>Customers</div>
+      <div class="stat"><b id="stu">0</b>Unread replies</div>
+      <div class="stat"><b id="stv">-</b>Version</div>
+    </div>
+    <div class="row" id="keyrow" style="margin-top:10px; display:none;">
+      <input id="apikey" placeholder="API key (set hole din)" style="margin:0;">
+      <button class="sec" onclick="saveKey()">Save</button>
     </div>
   </div>
 
-  <div class="card">
-    <h2>BUSY SMS Gateway URL</h2>
-    <p class="muted">BUSY &rarr; Administration &rarr; Configuration &rarr; SMS Configuration te ei URL paste korun:</p>
-    <code id="busyurl"></code>
-    <div class="row"><button class="sec" onclick="copyUrl()">Copy URL</button></div>
-    <p class="muted">BUSY nijeei <b>MOB</b> er jaygay customer number ar <b>MSG</b> er jaygay message boshabe. API_KEY set korle sheshe <b>&amp;key=YOUR_API_KEY</b> jog korun.</p>
+  <div class="tabs">
+    <div class="tab active" id="tab-status" onclick="showTab('status')">🏠 Status</div>
+    <div class="tab" id="tab-logs" onclick="showTab('logs')">📋 BUSY Logs</div>
+    <div class="tab" id="tab-chats" onclick="showTab('chats')">💬 Replies <span class="nbadge" id="unbadge">0</span></div>
+    <div class="tab" id="tab-broadcast" onclick="showTab('broadcast')">📢 Broadcast</div>
   </div>
 
-  <div class="card">
-    <h2>Send test message</h2>
-    <input id="num" placeholder="Customer number (e.g. 9876543210)">
-    <input id="msg" placeholder="Message (khaali rakle default message jabe)">
-    <input id="key" placeholder="API key (shudhu API_KEY set thakle)">
-    <button onclick="sendTest()">Send</button>
-    <p class="muted" id="result"></p>
+  <!-- ================= STATUS TAB ================= -->
+  <div id="pane-status">
+    <div class="card">
+      <h2>WhatsApp QR Login</h2>
+      <img class="qr" id="qr" alt="WhatsApp QR" hidden>
+      <p class="muted" id="qrtip">Phone-e WhatsApp khulun &rarr; <b>Settings &rarr; Linked devices &rarr; Link a device</b> &rarr; ei QR scan korun. QR auto-refresh hoy.</p>
+      <p class="muted">Note: Render redeploy korle session clear hoy &ndash; abar QR scan korte hobe.</p>
+    </div>
+
+    <div class="card">
+      <h2>BUSY SMS Gateway URL</h2>
+      <p class="muted">BUSY &rarr; Administration &rarr; Configuration &rarr; SMS Configuration te ei URL paste korun:</p>
+      <code id="busyurl"></code>
+      <div class="row"><button class="sec" onclick="copyUrl()">Copy URL</button></div>
+      <p class="muted">BUSY nijeei <b>MOB</b> er jaygay customer number ar <b>MSG</b> er jaygay message boshabe. API_KEY set korle sheshe <b>&amp;key=YOUR_API_KEY</b> jog korun.</p>
+      <p class="muted">Prithok photo pathate chaile: <b>&amp;image=PHOTO_URL</b> jog korte paren.</p>
+    </div>
+
+    <div class="card">
+      <h2>Send test message</h2>
+      <input id="num" placeholder="Customer number (e.g. 9876543210)">
+      <input id="msg" placeholder="Message (khaali rakle default message jabe)">
+      <button onclick="sendTest()">Send</button>
+      <p class="muted" id="result"></p>
+    </div>
+  </div>
+
+  <!-- ================= LOGS TAB ================= -->
+  <div id="pane-logs" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>BUSY / Send Activity Log</h2>
+        <button class="sec" onclick="refreshLogs()">Refresh</button>
+      </div>
+      <p class="muted">BUSY theke data ashche kina &ndash; ekhane dekha jabe. Notun request auto-refresh hoy (3 sec). Shudhu last 500 ta entry thake.</p>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Time</th><th>Source</th><th>Number</th><th>Message</th><th>Status</th></tr></thead>
+          <tbody id="logbody"><tr><td colspan="5" class="empty">Loading&hellip;</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= REPLIES TAB ================= -->
+  <div id="pane-chats" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>Customer Replies</h2>
+        <button class="sec" onclick="refreshChats()">Refresh</button>
+      </div>
+      <p class="muted">Customer je reply pathabe ekhane dekhabe &ndash; ar ekhane theke reply / photo pathate parben.</p>
+      <div class="chatwrap">
+        <div class="chatlist" id="chatlist"><div class="empty">Ekhono kono customer message ashe nii&hellip;</div></div>
+        <div class="chatbox" id="chatbox">
+          <div class="empty" style="margin:auto;">Bame theke ekta chat khulun</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= BROADCAST TAB ================= -->
+  <div id="pane-broadcast" class="hidden">
+    <div class="card">
+      <h2>Broadcast &ndash; All Customers</h2>
+      <p class="muted">Jehetu customer der list BUSY bill pathano + reply asha theke toiri hoy, ei list ekhane dekha jabe: <b id="bcount">0</b> customers.</p>
+      <textarea id="bmsg" placeholder="Message (khaali rakle shudhu photo jabe)&#10;Photo + message duto pathate parben."></textarea>
+      <input id="bimgurl" placeholder="Photo URL (optional - e.g. https://.../saree.jpg)">
+      <div class="row">
+        <label class="attachlbl">📷 Choose photo from device<input type="file" id="bimgfile" accept="image/*"></label>
+        <button class="sec" onclick="clearBimg()">Remove photo</button>
+      </div>
+      <img class="prev" id="bimgprev" alt="preview">
+      <button id="bsend" onclick="doBroadcast()">Send to All Customers</button>
+      <div class="bar" id="bbar" style="display:none;"><div id="bbarfill"></div></div>
+      <div class="muted" id="bprog"></div>
+      <div id="bresult"></div>
+    </div>
   </div>
 
 <script>
@@ -63,10 +192,50 @@ var labels = {
   connected: 'Connected',
   logged_out: 'Logged out \u2013 new QR is coming\u2026'
 };
+var activeTab = 'status';
+var selectedChat = null;   // contact key (number or lid:xxx)
+var chatData = null;       // last /chats payload
+var bimg64 = null;         // broadcast photo base64
+var keyRequired = false;
+
+function withKey(extra) {
+  var h = Object.assign({}, extra || {});
+  var k = localStorage.getItem('wa_key') || '';
+  if (keyRequired && k) h = Object.assign(h, { 'x-api-key': k });
+  return h;
+}
+function saveKey() { localStorage.setItem('wa_key', document.getElementById('apikey').value.trim()); }
+
+function showTab(t) {
+  activeTab = t;
+  ['status','logs','chats','broadcast'].forEach(function (x) {
+    document.getElementById('tab-' + x).classList.toggle('active', x === t);
+    document.getElementById('pane-' + x).classList.toggle('hidden', x !== t);
+  });
+  if (t === 'logs') refreshLogs();
+  if (t === 'chats') refreshChats();
+  if (t === 'broadcast') pollBroadcastStatus();
+}
+
+function fmtTime(iso) {
+  try {
+    var d = new Date(iso);
+    return d.toLocaleString([], { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', hour12: true });
+  } catch (e) { return iso; }
+}
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function trunc(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; }
+
+/* ---------- status + QR ---------- */
 async function refresh() {
   try {
     var r = await fetch('/qr');
     var d = await r.json();
+    keyRequired = Boolean(d.api_key_required);
+    document.getElementById('keyrow').style.display = keyRequired ? 'flex' : 'none';
     var b = document.getElementById('badge');
     b.textContent = labels[d.state] || d.state;
     b.className = 'badge st-' + d.state;
@@ -78,18 +247,28 @@ async function refresh() {
     if (d.qr) { img.src = d.qr; img.hidden = false; tip.hidden = false; }
     else { img.hidden = true; if (d.state === 'connected' || d.state === 'logged_out') tip.hidden = true; }
     document.getElementById('busyurl').textContent =
-      location.origin + '/send?mobile=MOB&message=MSG' + (d.api_key_required ? '&key=YOUR_API_KEY' : '');
-  } catch (e) { /* retry on next tick */ }
+      location.origin + '/send?mobile=MOB&message=MSG' + (keyRequired ? '&key=YOUR_API_KEY' : '');
+  } catch (e) { /* retry */ }
+  try {
+    var r2 = await fetch('/status');
+    var s = await r2.json();
+    document.getElementById('stc').textContent = s.customers != null ? s.customers : '-';
+    document.getElementById('stu').textContent = s.unread != null ? s.unread : '-';
+    document.getElementById('stv').textContent = s.version || '-';
+  } catch (e) {}
 }
+
 function copyUrl() {
   navigator.clipboard.writeText(document.getElementById('busyurl').textContent);
 }
+
 async function sendTest() {
   var p = new URLSearchParams();
   p.set('mobile', document.getElementById('num').value);
   p.set('message', document.getElementById('msg').value);
-  var k = document.getElementById('key').value;
-  if (k) p.set('key', k);
+  p.set('source', 'dashboard');
+  var k = localStorage.getItem('wa_key') || '';
+  if (keyRequired && k) p.set('key', k);
   try {
     var r = await fetch('/send?' + p.toString());
     var j = await r.json();
@@ -98,7 +277,253 @@ async function sendTest() {
     document.getElementById('result').textContent = 'Request failed: ' + e;
   }
 }
-setInterval(refresh, 3000);
+
+/* ---------- logs ---------- */
+async function refreshLogs() {
+  try {
+    var r = await fetch('/logs', { headers: withKey() });
+    var d = await r.json();
+    var tb = document.getElementById('logbody');
+    if (!d.logs || !d.logs.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="empty">Ekhono kono request ashe nii. BUSY theke bill pathale ekhane dekha jabe.</td></tr>';
+      return;
+    }
+    var html = '';
+    d.logs.forEach(function (l) {
+      html += '<tr>'
+        + '<td style="white-space:nowrap;">' + esc(fmtTime(l.time)) + '</td>'
+        + '<td>' + esc(l.source || '') + '</td>'
+        + '<td style="white-space:nowrap;">' + esc(l.mobile || '') + '</td>'
+        + '<td>' + esc(trunc(l.message, 120)) + (l.error ? '<br><span style="color:#f15c6d;font-size:11px;">' + esc(l.error) + '</span>' : '') + '</td>'
+        + '<td><span class="pill p-' + esc(l.status || 'failed') + '">' + esc(l.status || '') + '</span></td>'
+        + '</tr>';
+    });
+    tb.innerHTML = html;
+  } catch (e) {
+    document.getElementById('logbody').innerHTML = '<tr><td colspan="5" class="empty">Load failed: ' + esc(e) + '</td></tr>';
+  }
+}
+
+/* ---------- chats ---------- */
+async function refreshChats() {
+  try {
+    var r = await fetch('/chats', { headers: withKey() });
+    chatData = await r.json();
+    renderChatList();
+    if (selectedChat) renderMessages();
+  } catch (e) { /* retry */ }
+}
+
+function renderChatList() {
+  var box = document.getElementById('chatlist');
+  var cs = (chatData && chatData.contacts) || [];
+  if (!cs.length) {
+    box.innerHTML = '<div class="empty">Ekhono kono customer message ashe nii&hellip;<br>BILL pathanor por + reply ashar por ekhane dekha jabe.</div>';
+    return;
+  }
+  var html = '';
+  cs.forEach(function (c) {
+    var initial = (c.name || c.number || '?').charAt(0).toUpperCase();
+    html += '<div class="citem' + (selectedChat === c.number ? ' sel' : '') + '" onclick="openChat(\'' + esc(c.number) + '\')">'
+      + '<div class="cava">' + esc(initial) + '</div>'
+      + '<div class="cmeta">'
+      + '<div class="cname">' + esc(c.name || '+' + c.number) + '</div>'
+      + '<div class="clast">' + (c.lastDir === 'out' ? 'You: ' : '') + esc(trunc(c.lastText, 40)) + '</div>'
+      + '</div>'
+      + (c.unread ? '<div class="unread">' + c.unread + '</div>' : '')
+      + '</div>';
+  });
+  box.innerHTML = html;
+}
+
+function openChat(number) {
+  selectedChat = number;
+  renderChatList();
+  renderMessages();
+  fetch('/chats/read', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+    body: JSON.stringify({ number: number }),
+  }).then(function () { return refreshStatusCounters(); }).catch(function () {});
+}
+
+async function refreshStatusCounters() {
+  try {
+    var r2 = await fetch('/status');
+    var s = await r2.json();
+    document.getElementById('stc').textContent = s.customers != null ? s.customers : '-';
+    document.getElementById('stu').textContent = s.unread != null ? s.unread : '-';
+  } catch (e) {}
+}
+
+function renderMessages() {
+  var box = document.getElementById('chatbox');
+  var msgs = (chatData && chatData.messages && chatData.messages[selectedChat]) || [];
+  var contact = null;
+  ((chatData && chatData.contacts) || []).forEach(function (c) { if (c.number === selectedChat) contact = c; });
+  var title = contact && contact.name ? contact.name : (selectedChat.startsWith('lid:') ? 'Customer (LID)' : '+' + selectedChat);
+  var html = '<div class="chead">' + esc(title)
+    + ' <span class="muted" style="font-weight:400;font-size:12px;">' + esc(selectedChat.startsWith('lid:') ? selectedChat : '+' + selectedChat) + '</span></div>';
+  html += '<div class="cmsgs" id="cmsgs">';
+  if (!msgs.length) html += '<div class="empty">Ei chat e ekhono kotha hoy nii</div>';
+  msgs.forEach(function (m) {
+    var bubble = '<div class="bub b-' + esc(m.dir) + '">';
+    if (m.media) bubble += '<img src="' + esc(m.media) + '" loading="lazy">';
+    else if (m.mediaKind && !m.media) bubble += '<div class="muted">[' + esc(m.mediaKind) + ' received]</div>';
+    if (m.text) bubble += esc(m.text);
+    bubble += '<div class="t">' + esc(fmtTime(m.time)) + '</div></div>';
+    html += bubble;
+  });
+  html += '</div>'
+    + '<div class="replybar">'
+    + '<div class="row">'
+    + '<textarea id="replytext" placeholder="Reply likhun&hellip;" style="margin:0;min-height:44px;"></textarea>'
+    + '</div>'
+    + '<div class="row">'
+    + '<label class="attachlbl">📷 Photo<input type="file" id="replyfile" accept="image/*"></label>'
+    + '<button onclick="sendReply()">Send</button>'
+    + '</div>'
+    + '<div class="muted" id="replyresult"></div>'
+    + '</div>';
+  box.innerHTML = html;
+  var sc = document.getElementById('cmsgs');
+  if (sc) sc.scrollTop = sc.scrollHeight;
+}
+
+async function sendReply() {
+  var ta = document.getElementById('replytext');
+  var f = document.getElementById('replyfile');
+  if (!ta || !selectedChat) return;
+  var text = ta.value.trim();
+  var out = document.getElementById('replyresult');
+  var body = { message: text, mobile: selectedChat };
+  var readFile = function (file) {
+    return new Promise(function (res) {
+      var rd = new FileReader();
+      rd.onload = function () { res(rd.result); };
+      rd.readAsDataURL(file);
+    });
+  };
+  try {
+    if (f && f.files && f.files[0]) {
+      var dataUrl = await readFile(f.files[0]);
+      if (dataUrl.length > 20 * 1024 * 1024) {
+        out.textContent = 'Photo too large (max ~15MB)';
+        return;
+      }
+      body.imageBase64 = dataUrl;
+    }
+    if (!text && !body.imageBase64) { out.textContent = 'Message likhun or photo din'; return; }
+    var r = await fetch('/reply', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify(body),
+    });
+    var j = await r.json();
+    out.textContent = j.success ? 'Sent ✓' : 'Failed: ' + (j.error || '') + (j.detail ? ' - ' + j.detail : '');
+    if (j.success) {
+      ta.value = '';
+      f.value = '';
+      refreshChats();
+    }
+  } catch (e) {
+    out.textContent = 'Request failed: ' + e;
+  }
+}
+
+/* ---------- broadcast ---------- */
+document.addEventListener('change', function (ev) {
+  if (ev.target && ev.target.id === 'bimgfile' && ev.target.files && ev.target.files[0]) {
+    var rd = new FileReader();
+    rd.onload = function () {
+      bimg64 = rd.result;
+      var p = document.getElementById('bimgprev');
+      p.src = rd.result;
+      p.style.display = 'block';
+    };
+    rd.readAsDataURL(ev.target.files[0]);
+  }
+});
+function clearBimg() {
+  bimg64 = null;
+  document.getElementById('bimgfile').value = '';
+  document.getElementById('bimgprev').style.display = 'none';
+}
+
+async function pollBroadcastStatus() {
+  try {
+    var r = await fetch('/broadcast/status', { headers: withKey() });
+    var d = await r.json();
+    document.getElementById('bcount').textContent = d.customers != null ? d.customers : '0';
+    var job = d.job;
+    var bar = document.getElementById('bbar');
+    var fill = document.getElementById('bbarfill');
+    var prog = document.getElementById('bprog');
+    var res = document.getElementById('bresult');
+    var btn = document.getElementById('bsend');
+    if (job && !job.done) {
+      bar.style.display = 'block';
+      var pct = job.total ? Math.round(((job.sent + job.failed) / job.total) * 100) : 0;
+      fill.style.width = pct + '%';
+      prog.textContent = 'Pathano cholche\u2026 ' + (job.sent + job.failed) + ' / ' + job.total + ' (Sent ' + job.sent + ', Failed ' + job.failed + ')';
+      res.innerHTML = '';
+      btn.disabled = true;
+      btn.textContent = 'Broadcast running\u2026';
+    } else if (job && job.done) {
+      bar.style.display = 'none';
+      prog.textContent = 'Shesh! ' + fmtTime(job.finishedAt || job.startedAt);
+      var failedList = (job.results || []).filter(function (x) { return !x.ok; })
+        .map(function (x) { return x.number + ' (' + (x.error || '') + ')'; }).join(', ');
+      res.innerHTML = '<p class="muted">Sent: <b style="color:#25d366;">' + job.sent + '</b> \u2022 Failed: <b style="color:#f15c6d;">' + job.failed + '</b> \u2022 Total: ' + job.total + '</p>'
+        + (failedList ? '<div class="p-failed-list">Failed: ' + esc(failedList) + '</div>' : '');
+      btn.disabled = false;
+      btn.textContent = 'Send to All Customers';
+    } else {
+      bar.style.display = 'none';
+      prog.textContent = '';
+      res.innerHTML = '';
+      btn.disabled = false;
+      btn.textContent = 'Send to All Customers';
+    }
+  } catch (e) {}
+}
+
+async function doBroadcast() {
+  var msg = document.getElementById('bmsg').value.trim();
+  var url = document.getElementById('bimgurl').value.trim();
+  var out = document.getElementById('bresult');
+  if (!msg && !url && !bimg64) {
+    out.innerHTML = '<p class="muted" style="color:#f5c33b;">Message likhun or photo din.</p>';
+    return;
+  }
+  var body = { message: msg };
+  if (url) body.imageUrl = url;
+  if (bimg64) body.imageBase64 = bimg64;
+  try {
+    var r = await fetch('/broadcast', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify(body),
+    });
+    var j = await r.json();
+    if (!j.success) {
+      out.innerHTML = '<p class="muted" style="color:#f15c6d;">' + esc(j.error || 'FAILED') + (j.hint ? ' \u2013 ' + esc(j.hint) : '') + '</p>';
+      return;
+    }
+    document.getElementById('bbar').style.display = 'block';
+    pollBroadcastStatus();
+  } catch (e) {
+    out.innerHTML = '<p class="muted" style="color:#f15c6d;">Request failed: ' + esc(e) + '</p>';
+  }
+}
+
+/* ---------- master poll ---------- */
+setInterval(function () {
+  refresh();
+  if (activeTab === 'logs') refreshLogs();
+  if (activeTab === 'chats') refreshChats();
+  if (activeTab === 'broadcast') pollBroadcastStatus();
+}, 3000);
 refresh();
 </script>
 </body>
