@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.1.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.2.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -10,6 +10,8 @@
  *   - Logs tab   : every BUSY/manual send request (received or not)
  *   - Replies tab: customer incoming messages, reply from dashboard
  *   - Broadcast  : send text + photo to ALL customers in one click
+ *   - STOP opt-out: customer replies STOP -> auto unsubscribe;
+ *                   BUSY messages & broadcast skip that customer
  *
  * Deploy target: Render (Node.js >= 20)
  * Gateway:       https://your-app.onrender.com/send?mobile=MOB&message=MSG
@@ -30,7 +32,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -58,6 +60,33 @@ const DEFAULT_MESSAGE = process.env.DEFAULT_MESSAGE
       '\u{1F49A} *Ma Manasha Saree Kuthir* \u{1F49A}',
     ].join('\n');
 
+// ---- STOP / START unsubscribe keywords (customer reply text) ----
+const STOP_RE = /^\s*(stop|unsubscribe|unsub|block)\s*[!.,]*\s*$/i;
+const START_RE = /^\s*(start|subscribe|resubscribe|resub)\s*[!.,]*\s*$/i;
+
+// stylish confirmation sent to the customer after STOP
+const OPTOUT_CONFIRM_MESSAGE = [
+  '\u{1F6CD}\uFE0F *MA MANASHA SAREE KUTHIR*',
+  '',
+  '\u{1F6AB} _You are now UNSUBSCRIBED_',
+  '',
+  '\u2705 Ar kono promotional message paben na',
+  '\u{1F64F} Thank you for shopping with us',
+  '',
+  '\u{1F501} _Abar subscribe korte chaile_ *START* _likhe reply korun_',
+].join('\n');
+
+// stylish welcome-back sent after START
+const RESUB_WELCOME_MESSAGE = [
+  '\u{1F6CD}\uFE0F *MA MANASHA SAREE KUTHIR*',
+  '',
+  '\u2705 _You are SUBSCRIBED again!_ \u{1F389}',
+  '',
+  '\u{1F44B} Welcome back! Notun saree, offer ar daily update abar paben.',
+  '',
+  '\u{1F49A} *Ma Manasha Saree Kuthir* \u{1F49A}',
+].join('\n');
+
 const logger = pino({ level: LOG_LEVEL });
 try { fs.mkdirSync(MEDIA_DIR, { recursive: true }); } catch (_) {}
 
@@ -70,7 +99,7 @@ const queue = [];
 let restarting = false;
 
 // activity store (survives process restarts via store.json; wiped on Render redeploy)
-const store = { logs: [], chats: {}, contacts: {} };
+const store = { logs: [], chats: {}, contacts: {}, unsub: {} };
 const MAX_LOGS = 500;
 const MAX_CHAT_ITEMS = 100;
 
@@ -84,7 +113,8 @@ try {
       store.logs = Array.isArray(loaded.logs) ? loaded.logs : [];
       store.chats = loaded.chats && typeof loaded.chats === 'object' ? loaded.chats : {};
       store.contacts = loaded.contacts && typeof loaded.contacts === 'object' ? loaded.contacts : {};
-      console.log('[store] loaded: ' + store.logs.length + ' logs, ' + Object.keys(store.contacts).length + ' contacts');
+      store.unsub = loaded.unsub && typeof loaded.unsub === 'object' ? loaded.unsub : {};
+      console.log('[store] loaded: ' + store.logs.length + ' logs, ' + Object.keys(store.contacts).length + ' contacts, ' + Object.keys(store.unsub).length + ' unsubscribed');
     }
   }
 } catch (e) {
@@ -145,6 +175,32 @@ function totalUnread() {
   let n = 0;
   for (const k of Object.keys(store.contacts)) n += store.contacts[k].unread || 0;
   return n;
+}
+
+// ---- STOP unsubscribe helpers ----
+function isUnsubscribed(number) {
+  return Boolean(number && store.unsub[number]);
+}
+
+function unsubscribeNumber(number, source) {
+  if (!number) return;
+  store.unsub[number] = { time: nowIso(), source: source || 'reply' };
+  persistStore();
+  console.log('[UNSUB] ' + number + ' stopped the service');
+}
+
+function resubscribeNumber(number) {
+  if (!number) return false;
+  if (store.unsub[number]) {
+    delete store.unsub[number];
+    persistStore();
+    return true;
+  }
+  return false;
+}
+
+function unsubCount() {
+  return Object.keys(store.unsub).length;
 }
 
 // ---------------- helpers ----------------
@@ -404,6 +460,34 @@ async function startSock() {
           });
           console.log('[INBOX] new message from ' + jid);
 
+          // ---- STOP -> unsubscribe this customer ----
+          const plain = String(text || '').trim();
+          if (plain && STOP_RE.test(plain)) {
+            unsubscribeNumber(key, 'reply');
+            try {
+              await sock.sendMessage(jid, { text: OPTOUT_CONFIRM_MESSAGE });
+              addChatMessage(key, 'out', { text: OPTOUT_CONFIRM_MESSAGE, source: 'optout' });
+              addLog({ source: 'optout', mobile: key, message: plain, status: 'unsubscribed' });
+            } catch (e) {
+              addLog({ source: 'optout', mobile: key, message: plain, status: 'unsubscribed', error: 'CONFIRM_SEND_FAILED: ' + String((e && e.message) || e) });
+            }
+            try { await sock.readMessages([m.key]); } catch (_) {}
+            continue;
+          }
+
+          // ---- START -> subscribe again ----
+          if (plain && START_RE.test(plain)) {
+            if (resubscribeNumber(key)) {
+              try {
+                await sock.sendMessage(jid, { text: RESUB_WELCOME_MESSAGE });
+                addChatMessage(key, 'out', { text: RESUB_WELCOME_MESSAGE, source: 'optin' });
+              } catch (_) {}
+            }
+            addLog({ source: 'optin', mobile: key, message: plain, status: 'resubscribed' });
+            try { await sock.readMessages([m.key]); } catch (_) {}
+            continue;
+          }
+
           // mark as read so no double blue-tick surprises
           try { await sock.readMessages([m.key]); } catch (_) {}
         } catch (e) {
@@ -425,6 +509,11 @@ async function flushQueue() {
     const item = queue.shift();
     const jid = normalizeJid(item.mobile);
     if (!jid) continue;
+    const numKey = normalizeNumber(jid);
+    if (isUnsubscribed(numKey)) {
+      addLog({ source: 'busy', mobile: numKey, message: item.message, status: 'skipped', error: 'UNSUBSCRIBED' });
+      continue;
+    }
     const check = await checkWhatsAppJid(jid);
     if (check.exists === false) {
       console.log('[SEND] skipped (number not on WhatsApp) -> ' + jid);
@@ -468,6 +557,7 @@ app.get('/status', (req, res) =>
     country_code: COUNTRY_CODE,
     version: VERSION,
     customers: Object.keys(store.contacts).length,
+    unsubscribed: unsubCount(),
     unread: totalUnread(),
     uptime_seconds: Math.floor(process.uptime()),
   })
@@ -506,6 +596,7 @@ app.get('/chats', requireKey, (req, res) => {
         lastTime: c.lastTime || '',
         lastDir: c.lastDir || '',
         unread: c.unread || 0,
+        unsubscribed: Boolean(store.unsub[number]),
       };
     })
     .sort((a, b) => String(b.lastTime).localeCompare(String(a.lastTime)));
@@ -577,18 +668,24 @@ app.post('/broadcast', requireKey, async (req, res) => {
     return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
   }
 
+  const unsubFilter = (n) => !store.unsub[n];
   let targets = [];
+  let skippedUnsub = 0;
   if (Array.isArray(body.numbers) && body.numbers.length) {
     targets = body.numbers.map((n) => normalizeNumber(n)).filter((n) => n && /^[0-9]+$/.test(n));
   } else {
     targets = Object.keys(store.contacts).filter((n) => /^[0-9]+$/.test(n));
   }
+  skippedUnsub = targets.filter((n) => !unsubFilter(n)).length;
+  targets = targets.filter(unsubFilter); // STOP-koro customer auto-skip
   if (!targets.length) {
-    return res.status(400).json({
-      success: false,
-      error: 'NO_CUSTOMERS',
-      hint: 'Customer list builds automatically from BUSY bills and customer replies. Send a bill first or wait for replies.',
-    });
+    const err = { success: false, error: 'NO_CUSTOMERS' };
+    if (skippedUnsub) {
+      err.hint = 'All ' + skippedUnsub + ' customer(s) replied STOP (unsubscribed). Nothing to send.';
+    } else {
+      err.hint = 'Customer list builds automatically from BUSY bills and customer replies. Send a bill first or wait for replies.';
+    }
+    return res.status(400).json(err);
   }
 
   let img = null;
@@ -605,9 +702,10 @@ app.post('/broadcast', requireKey, async (req, res) => {
     sent: 0,
     failed: 0,
     done: false,
+    skippedUnsub,
     results: [],
   };
-  res.json({ success: true, started: true, jobId: broadcastJob.id, total: targets.length });
+  res.json({ success: true, started: true, jobId: broadcastJob.id, total: targets.length, skipped_unsubscribed: skippedUnsub });
 
   (async () => {
     const text = message; // may be '' when only a photo is sent
@@ -642,8 +740,33 @@ app.post('/broadcast', requireKey, async (req, res) => {
 });
 
 app.get('/broadcast/status', requireKey, (req, res) =>
-  res.json({ job: broadcastJob, customers: Object.keys(store.contacts).length })
+  res.json({
+    job: broadcastJob,
+    customers: Object.keys(store.contacts).length,
+    unsubscribed: unsubCount(),
+    reachable: Object.keys(store.contacts).filter((n) => /^[0-9]+$/.test(n) && !store.unsub[n]).length,
+  })
 );
+
+// ---- STOP unsubscribe list + manual resubscribe (dashboard) ----
+app.get('/unsub', requireKey, (req, res) => {
+  const list = Object.keys(store.unsub).map((number) => ({
+    number,
+    time: store.unsub[number].time || '',
+    source: store.unsub[number].source || '',
+  }));
+  res.json({ count: list.length, unsubscribed: list });
+});
+
+app.post('/unsub/remove', requireKey, (req, res) => {
+  const number = String((req.body && req.body.number) || '').trim();
+  const ok = resubscribeNumber(number);
+  res.json({
+    success: ok,
+    number,
+    note: ok ? 'Customer resubscribed. Broadcast + BUSY messages will reach them again.' : 'Number was not unsubscribed.',
+  });
+});
 
 // Check if a number is registered on WhatsApp
 app.get('/check', async (req, res) => {
@@ -696,6 +819,18 @@ app.all('/send', async (req, res) => {
     return res.status(400).json({ success: false, error: 'INVALID_NUMBER', received: mobile });
   }
 
+  // customer replied STOP earlier -> skip (BUSY still gets a 200 so billing is not blocked)
+  const numKey = normalizeNumber(jid);
+  if (isUnsubscribed(numKey)) {
+    addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED' });
+    return res.json({
+      success: false,
+      skipped: true,
+      error: 'UNSUBSCRIBED',
+      note: 'Customer replied STOP. No message sent. Customer can reply START to subscribe again.',
+    });
+  }
+
   if (!message && !imageUrl) message = DEFAULT_MESSAGE;
   if (FORCE_DEFAULT_MESSAGE) message = DEFAULT_MESSAGE; // override any BUSY MSG text
 
@@ -738,6 +873,10 @@ app.all('/send', async (req, res) => {
   }
 
   // not connected -> queue and deliver automatically after login
+  if (isUnsubscribed(numKey)) {
+    addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED' });
+    return res.json({ success: false, skipped: true, error: 'UNSUBSCRIBED', note: 'Customer replied STOP. Message not queued.' });
+  }
   if (queue.length >= 200) queue.shift();
   queue.push({ mobile, message: message || DEFAULT_MESSAGE, image: imageUrl || null });
   addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued' });
