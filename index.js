@@ -81,6 +81,29 @@ function normalizeJid(raw) {
   return null;
 }
 
+// Verify a JID exists on WhatsApp and get the correct JID to send to.
+// Baileys 7.x handles the new WhatsApp "@lid" addressing via onWhatsApp().
+// Returns: { exists: true, jid } -> number is on WhatsApp, use this jid
+//          { exists: false }    -> number is NOT registered on WhatsApp
+//          { exists: null, jid }-> could not verify, fall back to original jid
+async function checkWhatsAppJid(jid) {
+  if (!sock) return { exists: null, jid };
+  try {
+    const result = await Promise.race([
+      sock.onWhatsApp(jid),
+      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
+    ]);
+    if (Array.isArray(result) && result.length > 0 && result[0].exists) {
+      return { exists: true, jid: result[0].jid || jid };
+    }
+    if (Array.isArray(result)) return { exists: false, jid: null };
+    return { exists: null, jid };
+  } catch (e) {
+    console.error('[WA] onWhatsApp check failed: ' + (e && e.message));
+    return { exists: null, jid };
+  }
+}
+
 // ---------------- WhatsApp ----------------
 async function startSock() {
   if (restarting || sock) return;
@@ -161,11 +184,18 @@ async function flushQueue() {
     const item = queue.shift();
     const jid = normalizeJid(item.mobile);
     if (!jid) continue;
+    const check = await checkWhatsAppJid(jid);
+    if (check.exists === false) {
+      console.log('[SEND] skipped (number not on WhatsApp) -> ' + jid);
+      await new Promise((r) => setTimeout(r, 500));
+      continue;
+    }
+    const target = check.exists === true ? check.jid : jid;
     try {
-      await sock.sendMessage(jid, { text: item.message });
-      console.log('[SEND] ok -> ' + jid);
+      await sock.sendMessage(target, { text: item.message });
+      console.log('[SEND] ok -> ' + target);
     } catch (e) {
-      console.error('[SEND] failed -> ' + jid + ': ' + (e && e.message));
+      console.error('[SEND] failed -> ' + target + ': ' + (e && e.message));
     }
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -198,6 +228,17 @@ app.get('/qr', async (req, res) => {
     qr: qrDataUrl,
     api_key_required: Boolean(API_KEY),
   });
+});
+
+// Check if a number is registered on WhatsApp
+app.get('/check', async (req, res) => {
+  const jid = normalizeJid(String(req.query.mobile || req.query.number || ''));
+  if (!jid) return res.status(400).json({ success: false, error: 'INVALID_NUMBER' });
+  if (!sock || state !== 'connected') {
+    return res.status(503).json({ success: false, error: 'WHATSAPP_NOT_CONNECTED' });
+  }
+  const check = await checkWhatsAppJid(jid);
+  res.json({ success: true, input: jid, on_whatsapp: check.exists, jid: check.jid || null });
 });
 
 // SMS-gateway endpoint that BUSY calls
@@ -235,10 +276,20 @@ app.all('/send', async (req, res) => {
 
   // connected -> send now
   if (state === 'connected' && sock) {
+    const check = await checkWhatsAppJid(jid);
+    if (check.exists === false) {
+      return res.status(404).json({
+        success: false,
+        error: 'NOT_ON_WHATSAPP',
+        received: mobile,
+        hint: 'This number is not registered on WhatsApp. Check the number and COUNTRY_CODE.',
+      });
+    }
+    const target = check.exists === true ? check.jid : jid;
     try {
-      await sock.sendMessage(jid, { text: message });
-      console.log('[SEND] ok -> ' + jid);
-      return res.json({ success: true, to: jid, queued: false });
+      await sock.sendMessage(target, { text: message });
+      console.log('[SEND] ok -> ' + target);
+      return res.json({ success: true, to: target, queued: false });
     } catch (e) {
       console.error('[SEND] error -> ' + jid + ': ' + (e && e.message));
       return res.status(500).json({ success: false, error: 'SEND_FAILED', detail: String((e && e.message) || e) });
