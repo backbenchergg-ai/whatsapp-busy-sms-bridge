@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatsApp Gateway - BUSY SMS Bridge</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:#0b141a; color:#e9edef; margin:0; padding:24px 16px; }
+  .card { max-width:540px; margin:0 auto 16px; background:#111b21; border:1px solid #222d34; border-radius:14px; padding:20px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  .muted { color:#8696a0; font-size:13px; line-height:1.6; }
+  .badge { display:inline-block; padding:4px 12px; border-radius:999px; font-size:13px; font-weight:600; }
+  .st-starting, .st-connecting { background:#12253a; color:#53bdeb; }
+  .st-scanning { background:#3a2c10; color:#f5c33b; }
+  .st-connected { background:#0f2e1d; color:#25d366; }
+  .st-logged_out { background:#3a1414; color:#f15c6d; }
+  img.qr { width:100%; max-width:320px; display:block; margin:10px auto; border-radius:10px; background:#fff; padding:8px; }
+  input { width:100%; padding:10px 12px; margin:6px 0; border-radius:8px; border:1px solid #2a3942; background:#0b141a; color:#e9edef; font-size:14px; }
+  button { background:#00a884; border:0; color:#fff; padding:10px 16px; border-radius:8px; font-size:14px; cursor:pointer; margin-top:4px; }
+  button.sec { background:#202c33; }
+  code { background:#0b141a; padding:10px; border-radius:8px; font-size:12px; word-break:break-all; display:block; color:#53bdeb; }
+  .row { display:flex; gap:8px; }
+  #result { margin-top:8px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>WhatsApp Gateway</h1>
+    <div class="muted">BUSY billing software &rarr; WhatsApp message bridge</div>
+    <p>Status: <span id="badge" class="badge st-starting">Starting&hellip;</span></p>
+    <p class="muted" id="info"></p>
+    <div id="qrbox">
+      <img class="qr" id="qr" alt="WhatsApp QR" hidden>
+      <p class="muted" id="qrtip">Phone-e WhatsApp khulun &rarr; <b>Settings &rarr; Linked devices &rarr; Link a device</b> &rarr; ei QR scan korun. QR auto-refresh hoy.</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>BUSY SMS Gateway URL</h2>
+    <p class="muted">BUSY &rarr; Administration &rarr; Configuration &rarr; SMS Configuration te ei URL paste korun:</p>
+    <code id="busyurl"></code>
+    <div class="row"><button class="sec" onclick="copyUrl()">Copy URL</button></div>
+    <p class="muted">BUSY nijeei <b>MOB</b> er jaygay customer number ar <b>MSG</b> er jaygay message boshabe. API_KEY set korle sheshe <b>&amp;key=YOUR_API_KEY</b> jog korun.</p>
+  </div>
+
+  <div class="card">
+    <h2>Send test message</h2>
+    <input id="num" placeholder="Customer number (e.g. 9876543210)">
+    <input id="msg" placeholder="Message (khaali rakle default message jabe)">
+    <input id="key" placeholder="API key (shudhu API_KEY set thakle)">
+    <button onclick="sendTest()">Send</button>
+    <p class="muted" id="result"></p>
+  </div>
+
+<script>
+var labels = {
+  starting: 'Starting\u2026',
+  scanning: 'Scan QR to login',
+  connecting: 'Connecting\u2026',
+  connected: 'Connected',
+  logged_out: 'Logged out \u2013 new QR is coming\u2026'
+};
+async function refresh() {
+  try {
+    var r = await fetch('/qr');
+    var d = await r.json();
+    var b = document.getElementById('badge');
+    b.textContent = labels[d.state] || d.state;
+    b.className = 'badge st-' + d.state;
+    document.getElementById('info').textContent = d.number
+      ? 'Logged in as +' + d.number + (d.queued ? ' \u2022 ' + d.queued + ' message(s) waiting' : '')
+      : '';
+    var img = document.getElementById('qr');
+    var tip = document.getElementById('qrtip');
+    if (d.qr) { img.src = d.qr; img.hidden = false; tip.hidden = false; }
+    else { img.hidden = true; if (d.state === 'connected' || d.state === 'logged_out') tip.hidden = true; }
+    document.getElementById('busyurl').textContent =
+      location.origin + '/send?mobile=MOB&message=MSG' + (d.api_key_required ? '&key=YOUR_API_KEY' : '');
+  } catch (e) { /* retry on next tick */ }
+}
+function copyUrl() {
+  navigator.clipboard.writeText(document.getElementById('busyurl').textContent);
+}
+async function sendTest() {
+  var p = new URLSearchParams();
+  p.set('mobile', document.getElementById('num').value);
+  p.set('message', document.getElementById('msg').value);
+  var k = document.getElementById('key').value;
+  if (k) p.set('key', k);
+  try {
+    var r = await fetch('/send?' + p.toString());
+    var j = await r.json();
+    document.getElementById('result').textContent = JSON.stringify(j);
+  } catch (e) {
+    document.getElementById('result').textContent = 'Request failed: ' + e;
+  }
+}
+setInterval(refresh, 3000);
+refresh();
+</script>
+</body>
+</html>

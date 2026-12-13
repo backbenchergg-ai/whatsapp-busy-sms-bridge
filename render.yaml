@@ -1,0 +1,24 @@
+# Render Blueprint - WhatsApp BUSY SMS Bridge
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: whatsapp-busy-bridge
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /ping
+    envVars:
+      - key: NODE_VERSION
+        value: "20.18.1"
+      - key: COUNTRY_CODE
+        value: "91"          # India = 91, Bangladesh = 880
+      - key: API_KEY
+        sync: false          # optional - a secret key to protect /send
+      - key: DEFAULT_MESSAGE
+        sync: false          # optional - custom message, use \n for new line
+    # For 24/7 session persistence on a paid plan, add a disk:
+    # disks:
+    #   - name: wa-session
+    #     mountPath: /opt/render/project/src/auth
+    #     sizeGB: 1
