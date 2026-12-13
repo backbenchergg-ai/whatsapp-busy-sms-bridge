@@ -17,6 +17,8 @@ services:
         sync: false          # optional - a secret key to protect /send
       - key: DEFAULT_MESSAGE
         sync: false          # optional - custom message, use \n for new line
+      - key: FORCE_DEFAULT_MESSAGE
+        value: "true"        # always send the stylish default message, even if BUSY passes MSG
     # For 24/7 session persistence on a paid plan, add a disk:
     # disks:
     #   - name: wa-session
