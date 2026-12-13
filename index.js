@@ -1,13 +1,17 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge
+ * WhatsApp <-> BUSY SMS Bridge  (v1.1.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
  * This server forwards that message to the customer through
  * WhatsApp using a WhatsApp Web (QR) session (Baileys).
  *
- * Deploy target: Render (Node.js)
- * Dashboard:     https://your-app.onrender.com/   -> QR login + test send
+ * Dashboard features:
+ *   - Logs tab   : every BUSY/manual send request (received or not)
+ *   - Replies tab: customer incoming messages, reply from dashboard
+ *   - Broadcast  : send text + photo to ALL customers in one click
+ *
+ * Deploy target: Render (Node.js >= 20)
  * Gateway:       https://your-app.onrender.com/send?mobile=MOB&message=MSG
  */
 'use strict';
@@ -21,14 +25,18 @@ const {
   default: makeWASocket,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  downloadMediaMessage,
   DisconnectReason,
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
+const VERSION = '1.1.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
 const SESSION_DIR = process.env.SESSION_DIR || path.join(__dirname, 'auth');
+const MEDIA_DIR = process.env.MEDIA_DIR || path.join(__dirname, 'media');
+const STORE_FILE = process.env.STORE_FILE || path.join(__dirname, 'store.json');
 const KEEP_ALIVE = String(process.env.KEEP_ALIVE || 'true').toLowerCase() !== 'false';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'warn';
 
@@ -42,6 +50,7 @@ const DEFAULT_MESSAGE = process.env.DEFAULT_MESSAGE
     ].join('\n');
 
 const logger = pino({ level: LOG_LEVEL });
+try { fs.mkdirSync(MEDIA_DIR, { recursive: true }); } catch (_) {}
 
 // ---------------- state ----------------
 let sock = null;
@@ -50,6 +59,84 @@ let qrString = null;
 let connectedNumber = null;
 const queue = [];
 let restarting = false;
+
+// activity store (survives process restarts via store.json; wiped on Render redeploy)
+const store = { logs: [], chats: {}, contacts: {} };
+const MAX_LOGS = 500;
+const MAX_CHAT_ITEMS = 100;
+
+let broadcastJob = null; // { id, startedAt, total, sent, failed, done, results }
+
+// ---------------- store helpers ----------------
+try {
+  if (fs.existsSync(STORE_FILE)) {
+    const loaded = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
+    if (loaded && typeof loaded === 'object') {
+      store.logs = Array.isArray(loaded.logs) ? loaded.logs : [];
+      store.chats = loaded.chats && typeof loaded.chats === 'object' ? loaded.chats : {};
+      store.contacts = loaded.contacts && typeof loaded.contacts === 'object' ? loaded.contacts : {};
+      console.log('[store] loaded: ' + store.logs.length + ' logs, ' + Object.keys(store.contacts).length + ' contacts');
+    }
+  }
+} catch (e) {
+  console.error('[store] load failed: ' + (e && e.message));
+}
+
+let persistTimer = null;
+function persistStore() {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      fs.writeFileSync(STORE_FILE, JSON.stringify(store));
+    } catch (e) {
+      console.error('[store] save failed: ' + (e && e.message));
+    }
+  }, 2000);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function addLog(entry) {
+  store.logs.unshift(Object.assign({ time: nowIso() }, entry));
+  if (store.logs.length > MAX_LOGS) store.logs.length = MAX_LOGS;
+  persistStore();
+}
+
+function addChatMessage(number, dir, item) {
+  if (!number) return;
+  const msg = {
+    dir,                       // 'in' | 'out'
+    text: item.text || '',
+    media: item.media || null, // '/media/xxx.jpg' or null
+    mediaKind: item.mediaKind || null,
+    time: nowIso(),
+  };
+  if (dir === 'in' && item.name) msg.name = item.name;
+  if (!store.chats[number]) store.chats[number] = [];
+  store.chats[number].push(msg);
+  if (store.chats[number].length > MAX_CHAT_ITEMS) {
+    store.chats[number] = store.chats[number].slice(-MAX_CHAT_ITEMS);
+  }
+
+  const c = store.contacts[number] || { name: '', source: '' };
+  if (dir === 'in' && item.name) c.name = item.name;
+  c.lastText = msg.text || (msg.mediaKind ? '[' + msg.mediaKind + ']' : '');
+  c.lastTime = msg.time;
+  c.lastDir = dir;
+  if (dir === 'in') c.unread = (c.unread || 0) + 1;
+  if (item.source && !c.source) c.source = item.source;
+  store.contacts[number] = c;
+  persistStore();
+}
+
+function totalUnread() {
+  let n = 0;
+  for (const k of Object.keys(store.contacts)) n += store.contacts[k].unread || 0;
+  return n;
+}
 
 // ---------------- helpers ----------------
 function lowerKeys(obj) {
@@ -70,7 +157,7 @@ function pickParam(params, names) {
 function normalizeJid(raw) {
   if (!raw) return null;
   const s = String(raw).trim();
-  if (s.includes('@s.whatsapp.net') || s.includes('@g.us')) return s.split(',')[0].trim();
+  if (s.includes('@')) return s.split(',')[0].trim(); // already a jid (handles @lid too)
   const hadPlus = s.startsWith('+');
   const digits = s.replace(/\D/g, '');
   if (!digits) return null;
@@ -81,11 +168,17 @@ function normalizeJid(raw) {
   return null;
 }
 
+function normalizeNumber(raw) {
+  if (!raw) return null;
+  const s = String(raw);
+  // keep LID-addressed chats separate (they are NOT phone numbers)
+  if (s.includes('@lid')) return 'lid:' + s.split('@')[0];
+  const jid = normalizeJid(raw);
+  return jid ? jid.split('@')[0] : null;
+}
+
 // Verify a JID exists on WhatsApp and get the correct JID to send to.
 // Baileys 7.x handles the new WhatsApp "@lid" addressing via onWhatsApp().
-// Returns: { exists: true, jid } -> number is on WhatsApp, use this jid
-//          { exists: false }    -> number is NOT registered on WhatsApp
-//          { exists: null, jid }-> could not verify, fall back to original jid
 async function checkWhatsAppJid(jid) {
   if (!sock) return { exists: null, jid };
   try {
@@ -94,7 +187,7 @@ async function checkWhatsAppJid(jid) {
       new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
     ]);
     if (Array.isArray(result) && result.length > 0 && result[0].exists) {
-      return { exists: true, jid: result[0].jid || jid };
+      return { exists: true, jid: result[0].jid || jid }; // 7.x returns the correct LID jid
     }
     if (Array.isArray(result)) return { exists: false, jid: null };
     return { exists: null, jid };
@@ -102,6 +195,103 @@ async function checkWhatsAppJid(jid) {
     console.error('[WA] onWhatsApp check failed: ' + (e && e.message));
     return { exists: null, jid };
   }
+}
+
+// Text/media extraction from an incoming WhatsApp message
+function extractText(message) {
+  if (!message) return '';
+  return (
+    message.conversation ||
+    (message.extendedTextMessage && message.extendedTextMessage.text) ||
+    (message.imageMessage && message.imageMessage.caption) ||
+    (message.videoMessage && message.videoMessage.caption) ||
+    (message.documentMessage && message.documentMessage.caption) ||
+    ''
+  );
+}
+
+function extractMedia(message) {
+  if (!message) return null;
+  if (message.imageMessage) return { kind: 'image', mime: message.imageMessage.mimetype || 'image/jpeg' };
+  if (message.stickerMessage) return { kind: 'sticker', mime: message.stickerMessage.mimetype || 'image/webp' };
+  if (message.videoMessage) return { kind: 'video', mime: message.videoMessage.mimetype || '' };
+  if (message.audioMessage) return { kind: 'audio', mime: message.audioMessage.mimetype || '' };
+  if (message.documentMessage)
+    return {
+      kind: 'document',
+      mime: message.documentMessage.mimetype || '',
+      fileName: message.documentMessage.fileName || 'file',
+    };
+  return null;
+}
+
+function saveMediaFile(buffer, mime) {
+  const ext = String((mime || '').split('/')[1] || 'bin').split(';')[0].replace(/[^a-z0-9]/gi, '') || 'bin';
+  const fname = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext;
+  fs.writeFileSync(path.join(MEDIA_DIR, fname), buffer);
+  return fname;
+}
+
+async function downloadIncomingMedia(m, mediaInfo) {
+  if (!mediaInfo) return null;
+  // only download images/stickers for the dashboard; others just noted
+  if (mediaInfo.kind !== 'image' && mediaInfo.kind !== 'sticker') return null;
+  try {
+    const buf = await downloadMediaMessage(
+      m,
+      'buffer',
+      {},
+      { logger, reuploadRequest: sock ? sock.updateMediaMessage : undefined }
+    );
+    if (buf && buf.length) {
+      const fname = saveMediaFile(buf, mediaInfo.mime);
+      return { media: '/media/' + fname, kind: mediaInfo.kind };
+    }
+  } catch (e) {
+    console.error('[MEDIA] download failed: ' + (e && e.message));
+  }
+  return null;
+}
+
+// Resolve an image from { url } or { base64 } to a Buffer for sending
+async function resolveImageBuffer(spec) {
+  if (!spec) return null;
+  if (spec.url) {
+    const res = await fetch(String(spec.url), { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error('IMAGE_DOWNLOAD_FAILED (HTTP ' + res.status + ')');
+    const mime = res.headers.get('content-type') || 'image/jpeg';
+    if (!mime.startsWith('image/')) throw new Error('URL is not an image (' + mime + ')');
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length > 15 * 1024 * 1024) throw new Error('Image too large (max 15MB)');
+    return { buffer, mime };
+  }
+  if (spec.base64) {
+    const s = String(spec.base64);
+    const m = /^data:([^;]+);base64,/.exec(s);
+    const mime = m ? m[1] : 'image/jpeg';
+    const clean = s.replace(/^data:[^;]*;base64,/, '');
+    const buffer = Buffer.from(clean, 'base64');
+    if (!buffer.length) throw new Error('Empty image data');
+    if (buffer.length > 15 * 1024 * 1024) throw new Error('Image too large (max 15MB)');
+    return { buffer, mime };
+  }
+  return null;
+}
+
+function imageContent(img, text) {
+  return img ? { image: img.buffer, caption: text || undefined } : { text };
+}
+
+// optional API key protection for the new dashboard endpoints
+function requireKey(req, res, next) {
+  if (!API_KEY) return next();
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const params = lowerKeys(Object.assign({}, req.query || {}, body));
+  const key = pickParam(params, ['key', 'api_key', 'apikey', 'token']) || req.get('x-api-key') || '';
+  if (key !== API_KEY) {
+    return res.status(401).json({ success: false, error: 'INVALID_KEY', hint: 'Append ?key=YOUR_API_KEY or send header x-api-key' });
+  }
+  next();
 }
 
 // ---------------- WhatsApp ----------------
@@ -170,6 +360,48 @@ async function startSock() {
         }
       }
     });
+
+    // ---- incoming customer messages -> dashboard "Replies" ----
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify' || !Array.isArray(messages)) return;
+      for (const m of messages) {
+        try {
+          if (!m || !m.key || m.key.fromMe) continue;
+          const jid = String(m.key.remoteJid || '');
+          if (!jid) continue;
+          if (
+            jid === 'status@broadcast' ||
+            jid.endsWith('@g.us') ||
+            jid.endsWith('@broadcast') ||
+            jid.endsWith('@newsletter')
+          ) {
+            continue;
+          }
+          const ts = Number(m.messageTimestamp || 0) * 1000;
+          if (ts && Date.now() - ts > 24 * 60 * 60 * 1000) continue; // skip stale history
+
+          const text = extractText(m.message);
+          const mediaInfo = extractMedia(m.message);
+          if (!text && !mediaInfo) continue;
+
+          const downloaded = await downloadIncomingMedia(m, mediaInfo);
+          const key = jid.endsWith('@lid') ? 'lid:' + jid.split('@')[0] : jid.split('@')[0];
+          addChatMessage(key, 'in', {
+            text,
+            media: downloaded ? downloaded.media : null,
+            mediaKind: mediaInfo ? mediaInfo.kind : null,
+            name: m.pushName || '',
+            source: 'chat',
+          });
+          console.log('[INBOX] new message from ' + jid);
+
+          // mark as read so no double blue-tick surprises
+          try { await sock.readMessages([m.key]); } catch (_) {}
+        } catch (e) {
+          console.error('[INBOX] failed to process message: ' + (e && e.message));
+        }
+      }
+    });
   } catch (e) {
     console.error('[WA] failed to start: ' + (e && e.message));
     setTimeout(startSock, 10000);
@@ -187,15 +419,23 @@ async function flushQueue() {
     const check = await checkWhatsAppJid(jid);
     if (check.exists === false) {
       console.log('[SEND] skipped (number not on WhatsApp) -> ' + jid);
+      addLog({ source: 'busy', mobile: normalizeNumber(jid), message: item.message, status: 'failed', error: 'NOT_ON_WHATSAPP' });
       await new Promise((r) => setTimeout(r, 500));
       continue;
     }
     const target = check.exists === true ? check.jid : jid;
+    let img = null;
+    if (item.image) {
+      try { img = await resolveImageBuffer({ url: item.image }); } catch (e) { img = null; }
+    }
     try {
-      await sock.sendMessage(target, { text: item.message });
+      await sock.sendMessage(target, imageContent(img, item.message));
       console.log('[SEND] ok -> ' + target);
+      addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'sent' });
+      addChatMessage(normalizeNumber(target), 'out', { text: item.message || '[photo]', mediaKind: img ? 'image' : null, source: 'busy' });
     } catch (e) {
       console.error('[SEND] failed -> ' + target + ': ' + (e && e.message));
+      addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
     }
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -203,15 +443,25 @@ async function flushQueue() {
 
 // ---------------- express app ----------------
 const app = express();
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+app.use('/media', express.static(MEDIA_DIR));
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'dashboard.html')));
 
 app.get('/ping', (req, res) => res.json({ ok: true, state, number: connectedNumber }));
 
 app.get('/status', (req, res) =>
-  res.json({ state, number: connectedNumber, queued: queue.length, country_code: COUNTRY_CODE })
+  res.json({
+    state,
+    number: connectedNumber,
+    queued: queue.length,
+    country_code: COUNTRY_CODE,
+    version: VERSION,
+    customers: Object.keys(store.contacts).length,
+    unread: totalUnread(),
+    uptime_seconds: Math.floor(process.uptime()),
+  })
 );
 
 app.get('/qr', async (req, res) => {
@@ -230,6 +480,162 @@ app.get('/qr', async (req, res) => {
   });
 });
 
+// ---- activity logs (BUSY requests) ----
+app.get('/logs', requireKey, (req, res) =>
+  res.json({ count: store.logs.length, logs: store.logs })
+);
+
+// ---- customer chats (replies) ----
+app.get('/chats', requireKey, (req, res) => {
+  const contacts = Object.keys(store.contacts)
+    .map((number) => {
+      const c = store.contacts[number];
+      return {
+        number,
+        name: c.name || '',
+        lastText: c.lastText || '',
+        lastTime: c.lastTime || '',
+        lastDir: c.lastDir || '',
+        unread: c.unread || 0,
+      };
+    })
+    .sort((a, b) => String(b.lastTime).localeCompare(String(a.lastTime)));
+  res.json({ connected: state === 'connected', contacts, messages: store.chats });
+});
+
+app.post('/chats/read', requireKey, (req, res) => {
+  const number = String((req.body && req.body.number) || '');
+  if (number && store.contacts[number]) {
+    store.contacts[number].unread = 0;
+    persistStore();
+  }
+  res.json({ success: true });
+});
+
+// ---- reply to one customer from the dashboard ----
+app.post('/reply', requireKey, async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const message = String(body.message || '').trim();
+  if (!message && !body.imageUrl && !body.imageBase64) {
+    return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
+  }
+  if (!sock || state !== 'connected') {
+    return res.status(503).json({ success: false, error: 'WHATSAPP_NOT_CONNECTED' });
+  }
+
+  // accepts: plain number, 'lid:xxxx' key, or a full jid
+  let jid = null;
+  const mobileRaw = String(body.mobile || '').trim();
+  if (body.jid && String(body.jid).includes('@')) {
+    jid = String(body.jid).split(',')[0].trim();
+  } else if (mobileRaw.startsWith('lid:')) {
+    jid = mobileRaw.slice(4) + '@lid';
+  } else {
+    jid = normalizeJid(mobileRaw);
+  }
+  if (!jid) return res.status(400).json({ success: false, error: 'MISSING_MOBILE' });
+
+  let img = null;
+  try {
+    img = await resolveImageBuffer(body.imageUrl ? { url: body.imageUrl } : body.imageBase64 ? { base64: body.imageBase64 } : null);
+  } catch (e) {
+    return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
+  }
+
+  try {
+    await sock.sendMessage(jid, imageContent(img, message));
+    const number = normalizeNumber(jid);
+    addLog({ source: 'dashboard', mobile: number, message: message || '[photo]', status: 'sent' });
+    addChatMessage(number, 'out', { text: message, mediaKind: img ? 'image' : null, source: 'dashboard' });
+    return res.json({ success: true, to: jid });
+  } catch (e) {
+    addLog({ source: 'dashboard', mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
+    return res.status(500).json({ success: false, error: 'SEND_FAILED', detail: String((e && e.message) || e) });
+  }
+});
+
+// ---- broadcast to ALL customers (background job with progress) ----
+app.post('/broadcast', requireKey, async (req, res) => {
+  if (!sock || state !== 'connected') {
+    return res.status(503).json({ success: false, error: 'WHATSAPP_NOT_CONNECTED' });
+  }
+  if (broadcastJob && !broadcastJob.done) {
+    return res.status(409).json({ success: false, error: 'BROADCAST_ALREADY_RUNNING', progress: broadcastJob });
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const message = String(body.message || '').trim();
+  if (!message && !body.imageUrl && !body.imageBase64) {
+    return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
+  }
+
+  let targets = [];
+  if (Array.isArray(body.numbers) && body.numbers.length) {
+    targets = body.numbers.map((n) => normalizeNumber(n)).filter((n) => n && /^[0-9]+$/.test(n));
+  } else {
+    targets = Object.keys(store.contacts).filter((n) => /^[0-9]+$/.test(n));
+  }
+  if (!targets.length) {
+    return res.status(400).json({
+      success: false,
+      error: 'NO_CUSTOMERS',
+      hint: 'Customer list builds automatically from BUSY bills and customer replies. Send a bill first or wait for replies.',
+    });
+  }
+
+  let img = null;
+  try {
+    img = await resolveImageBuffer(body.imageUrl ? { url: body.imageUrl } : body.imageBase64 ? { base64: body.imageBase64 } : null);
+  } catch (e) {
+    return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
+  }
+
+  broadcastJob = {
+    id: Date.now(),
+    startedAt: nowIso(),
+    total: targets.length,
+    sent: 0,
+    failed: 0,
+    done: false,
+    results: [],
+  };
+  res.json({ success: true, started: true, jobId: broadcastJob.id, total: targets.length });
+
+  (async () => {
+    const text = message; // may be '' when only a photo is sent
+    for (const num of targets) {
+      if (!sock || state !== 'connected') {
+        broadcastJob.results.push({ number: num, ok: false, error: 'WHATSAPP_DISCONNECTED' });
+        broadcastJob.failed++;
+        continue;
+      }
+      const jid = num + '@s.whatsapp.net';
+      try {
+        await Promise.race([
+          sock.sendMessage(jid, imageContent(img, text)),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('SEND_TIMEOUT')), 45000)),
+        ]);
+        broadcastJob.sent++;
+        broadcastJob.results.push({ number: num, ok: true });
+        addChatMessage(num, 'out', { text: text || '[photo]', mediaKind: img ? 'image' : null, source: 'broadcast' });
+        addLog({ source: 'broadcast', mobile: num, message: text || '[photo]', status: 'sent' });
+      } catch (e) {
+        broadcastJob.failed++;
+        broadcastJob.results.push({ number: num, ok: false, error: String((e && e.message) || e) });
+        addLog({ source: 'broadcast', mobile: num, message: text || '[photo]', status: 'failed', error: String((e && e.message) || e) });
+      }
+      await new Promise((r) => setTimeout(r, 700)); // anti-flood delay
+    }
+    broadcastJob.done = true;
+    broadcastJob.finishedAt = nowIso();
+    console.log('[BROADCAST] finished: ' + broadcastJob.sent + ' sent, ' + broadcastJob.failed + ' failed');
+    persistStore();
+  })();
+});
+
+app.get('/broadcast/status', requireKey, (req, res) =>
+  res.json({ job: broadcastJob, customers: Object.keys(store.contacts).length })
+);
+
 // Check if a number is registered on WhatsApp
 app.get('/check', async (req, res) => {
   const jid = normalizeJid(String(req.query.mobile || req.query.number || ''));
@@ -245,11 +651,13 @@ app.get('/check', async (req, res) => {
 app.all('/send', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const params = lowerKeys(Object.assign({}, req.query || {}, body));
+  const source = params.source === 'dashboard' ? 'dashboard' : 'busy';
 
   // optional API key protection
   if (API_KEY) {
     const key = pickParam(params, ['key', 'api_key', 'apikey', 'token']) || req.get('x-api-key') || '';
     if (key !== API_KEY) {
+      addLog({ source, mobile: params.mob || params.mobile || '', message: params.msg || params.message || '', status: 'blocked', error: 'INVALID_KEY' });
       return res.status(401).json({
         success: false,
         error: 'INVALID_KEY',
@@ -266,18 +674,26 @@ app.all('/send', async (req, res) => {
   let message = pickParam(params, [
     'msg', 'message', 'text', 'sms', 'smsbody', 'body', 'message_text',
   ]);
+  const imageUrl = params.image || params.photo || undefined;
 
-  if (!mobile) return res.status(400).json({ success: false, error: 'MISSING_MOBILE' });
+  if (!mobile) {
+    addLog({ source, mobile: '', message: message || '', status: 'failed', error: 'MISSING_MOBILE' });
+    return res.status(400).json({ success: false, error: 'MISSING_MOBILE' });
+  }
 
   const jid = normalizeJid(mobile);
-  if (!jid) return res.status(400).json({ success: false, error: 'INVALID_NUMBER', received: mobile });
+  if (!jid) {
+    addLog({ source, mobile, message: message || '', status: 'failed', error: 'INVALID_NUMBER' });
+    return res.status(400).json({ success: false, error: 'INVALID_NUMBER', received: mobile });
+  }
 
-  if (!message) message = DEFAULT_MESSAGE;
+  if (!message && !imageUrl) message = DEFAULT_MESSAGE;
 
   // connected -> send now
   if (state === 'connected' && sock) {
     const check = await checkWhatsAppJid(jid);
     if (check.exists === false) {
+      addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: 'NOT_ON_WHATSAPP' });
       return res.status(404).json({
         success: false,
         error: 'NOT_ON_WHATSAPP',
@@ -286,19 +702,35 @@ app.all('/send', async (req, res) => {
       });
     }
     const target = check.exists === true ? check.jid : jid;
+
+    let img = null;
+    if (imageUrl) {
+      try {
+        img = await resolveImageBuffer({ url: imageUrl });
+      } catch (e) {
+        addLog({ source, mobile: normalizeNumber(jid), message: message || '', status: 'failed', error: String(e.message || e) });
+        return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
+      }
+    }
+
     try {
-      await sock.sendMessage(target, { text: message });
+      await sock.sendMessage(target, imageContent(img, message));
       console.log('[SEND] ok -> ' + target);
+      const number = normalizeNumber(target);
+      addLog({ source, mobile: number, message: message || '[photo]', status: 'sent' });
+      addChatMessage(number, 'out', { text: message || '[photo]', mediaKind: img ? 'image' : null, source });
       return res.json({ success: true, to: target, queued: false });
     } catch (e) {
       console.error('[SEND] error -> ' + jid + ': ' + (e && e.message));
+      addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
       return res.status(500).json({ success: false, error: 'SEND_FAILED', detail: String((e && e.message) || e) });
     }
   }
 
   // not connected -> queue and deliver automatically after login
   if (queue.length >= 200) queue.shift();
-  queue.push({ mobile, message });
+  queue.push({ mobile, message: message || DEFAULT_MESSAGE, image: imageUrl || null });
+  addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued' });
   console.log('[QUEUE] message queued for ' + jid + ' (WhatsApp state: ' + state + ')');
   return res.status(202).json({
     success: true,
@@ -309,7 +741,7 @@ app.all('/send', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log('WhatsApp BUSY bridge listening on port ' + PORT);
+  console.log('WhatsApp BUSY bridge v' + VERSION + ' listening on port ' + PORT);
   console.log('Country code used for 10-digit numbers: +' + COUNTRY_CODE);
   startSock();
 });
