@@ -36,6 +36,7 @@ Customer's WhatsApp  ->  stylish thank-you message (bold/emoji design + communit
 - **Customer replies** — incoming WhatsApp messages appear in the dashboard "Replies" tab; reply with text or photo directly from the dashboard
 - **Broadcast** — send a message (text + photo) to ALL customers in one click, with live progress
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
+- **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
 - Self-ping keep-alive to reduce Render free-tier sleep
 - Customisable default message via `DEFAULT_MESSAGE`
 
@@ -118,6 +119,19 @@ _Your happiness is our priority_ 💖
 💚 *Ma Manasha Saree Kuthir* 💚
 ```
 
+## STOP / START unsubscribe
+
+Customers control their own messages — no dashboard action needed:
+
+| Customer replies | Result |
+|---|---|
+| `STOP`, `UNSUBSCRIBE`, `UNSUB`, `BLOCK` | Unsubscribed + stylish confirmation. BUSY bills, queued messages and broadcast no longer reach them. |
+| `START`, `SUBSCRIBE`, `RESUBSCRIBE` | Subscribed again + welcome-back message. |
+
+- Matching is case-insensitive and the reply must be just the keyword (e.g. `STOP` or `stop!`).
+- The dashboard **Broadcast** tab shows the unsubscribed list and a **Resubscribe** button for manual re-adding.
+- Logs tab shows `unsubscribed` / `resubscribed` / `skipped (UNSUBSCRIBED)` entries.
+
 ## Quick test (browser)
 
 ```
@@ -140,10 +154,12 @@ https://YOUR-APP.onrender.com/send?mobile=9876543210&message=Hello%20from%20my%2
 | `/chats` | Customer contacts + last 100 messages per chat (JSON) |
 | `/chats/read` | POST `{number}` — mark that chat as read |
 | `/reply` | POST `{mobile, message, imageBase64?, imageUrl?}` — reply to one customer from the dashboard |
-| `/broadcast` | POST `{message, imageUrl?, imageBase64?, numbers?}` — send to ALL customers (background job) |
-| `/broadcast/status` | Broadcast progress + customer count |
+| `/broadcast` | POST `{message, imageUrl?, imageBase64?, numbers?}` — send to ALL customers (background job). STOP-koro customers are skipped automatically |
+| `/broadcast/status` | Broadcast progress + customer / unsubscribed counters |
+| `/unsub` | List of unsubscribed customers (JSON) |
+| `/unsub/remove` | POST `{number}` — manually resubscribe a customer |
 | `/check?mobile=..` | Check whether a number is registered on WhatsApp |
-| `/status` | JSON connection status (includes `customers` and `unread` counters) |
+| `/status` | JSON connection status (includes `customers`, `unsubscribed` and `unread` counters) |
 | `/qr` | JSON + QR image for login |
 | `/media/..` | Photos customers sent you (downloaded by the app) |
 | `/ping` | Health check |
@@ -174,3 +190,4 @@ node index.js
    `https://আপনার-অ্যাপ.onrender.com/send?mobile=MOB`
 6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ স্টাইলিশ "Thank You for Shopping" মেসেজ চলে যাবে (Render-এ `FORCE_DEFAULT_MESSAGE=true` রাখলে BUSY যা-ই MSG-তে পাঠাক, এই স্টাইলিশ মেসেজই যাবে)।
 7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায়, **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
+8. কাস্টমার **STOP** রিপ্লাই দিলে সে auto-unsubscribe হবে (BUSY মেসেজ ও broadcast তার কাছে আর যাবে না), **START** রিপ্লাই দিলে আবার subscribe হবে। Broadcast ট্যাবে unsubscribed লিস্ট ও Resubscribe বাটন আছে।
