@@ -1,6 +1,6 @@
 {
   "name": "whatsapp-busy-sms-bridge",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Send WhatsApp messages to customers directly from BUSY billing software via its SMS gateway config. WhatsApp Web QR login, dashboard with BUSY logs, customer replies, broadcast (text + photo) and STOP/START unsubscribe. Deployable on Render.",
   "main": "index.js",

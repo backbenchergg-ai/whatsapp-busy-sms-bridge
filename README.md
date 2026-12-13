@@ -98,7 +98,7 @@ Notes for BUSY:
 | `COUNTRY_CODE` | `91` | Prefix for 10-digit customer numbers. India = `91`, Bangladesh = `880`. Numbers starting with `+` or with country code already included are used as-is. |
 | `API_KEY` | *(empty)* | If set, `/send` requires `&key=...` (or `x-api-key` header). Recommended. |
 | `DEFAULT_MESSAGE` | see below | Used when no message text is passed. Use `\n` for line breaks. |
-| `FORCE_DEFAULT_MESSAGE` | `false` | Set `true` to always send `DEFAULT_MESSAGE`, ignoring any MSG text BUSY passes. |
+| `FORCE_DEFAULT_MESSAGE` | `false` | Set `true` to always send `DEFAULT_MESSAGE` on BUSY requests, ignoring any MSG text BUSY passes. Dashboard test messages keep their own text. |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
 | `SESSION_DIR` | `./auth` | WhatsApp session folder. |
 | `LOG_LEVEL` | `warn` | Baileys log level (`info` for more detail). |
@@ -115,8 +115,6 @@ _Your happiness is our priority_ 💖
 📢 *JOIN OUR COMMUNITY*
 👉 Daily Updates • New Arrivals • Offers
 🔗 https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2
-
-💚 *Ma Manasha Saree Kuthir* 💚
 ```
 
 ## STOP / START unsubscribe

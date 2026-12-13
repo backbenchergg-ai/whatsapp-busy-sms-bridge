@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.2.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.2.1)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -32,7 +32,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -41,7 +41,8 @@ const MEDIA_DIR = process.env.MEDIA_DIR || path.join(__dirname, 'media');
 const STORE_FILE = process.env.STORE_FILE || path.join(__dirname, 'store.json');
 const KEEP_ALIVE = String(process.env.KEEP_ALIVE || 'true').toLowerCase() !== 'false';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'warn';
-// when true, /send always uses DEFAULT_MESSAGE even if BUSY passes its own MSG text
+// when true, BUSY requests always use DEFAULT_MESSAGE even if BUSY passes its own MSG text
+// (dashboard test messages keep their own text)
 const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'false').toLowerCase() === 'true';
 
 const DEFAULT_MESSAGE = process.env.DEFAULT_MESSAGE
@@ -56,8 +57,6 @@ const DEFAULT_MESSAGE = process.env.DEFAULT_MESSAGE
       '\u{1F4E2} *JOIN OUR COMMUNITY*',
       '\u{1F449} Daily Updates \u2022 New Arrivals \u2022 Offers',
       '\u{1F517} https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2',
-      '',
-      '\u{1F49A} *Ma Manasha Saree Kuthir* \u{1F49A}',
     ].join('\n');
 
 // ---- STOP / START unsubscribe keywords (customer reply text) ----
@@ -832,7 +831,7 @@ app.all('/send', async (req, res) => {
   }
 
   if (!message && !imageUrl) message = DEFAULT_MESSAGE;
-  if (FORCE_DEFAULT_MESSAGE) message = DEFAULT_MESSAGE; // override any BUSY MSG text
+  if (FORCE_DEFAULT_MESSAGE && source === 'busy') message = DEFAULT_MESSAGE; // override BUSY MSG text only
 
   // connected -> send now
   if (state === 'connected' && sock) {
