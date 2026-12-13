@@ -18,11 +18,12 @@ https://your-app.onrender.com/send?mobile=MOB&message=MSG
 This app (Node.js + Baileys, WhatsApp Web session)
         |
         v
-Customer's WhatsApp  ->  "Thanks For Shopping - Ma Manasha Saree Kuthir..."
+Customer's WhatsApp  ->  stylish thank-you message (bold/emoji design + community link)
 ```
 
 - **MOB** and **MSG** are BUSY's own placeholders — BUSY replaces them with the customer number and the message text.
-- If BUSY sends no message text, the default thank-you message (with your community link) is sent.
+- If BUSY sends no message text (or `FORCE_DEFAULT_MESSAGE=true` is set), the built-in **stylish thank-you message** with your community link is sent.
+- Recommended: set `FORCE_DEFAULT_MESSAGE=true` on Render so the stylish message always goes out, no matter what BUSY puts in MSG.
 
 ## Features
 
@@ -66,17 +67,23 @@ Customer's WhatsApp  ->  "Thanks For Shopping - Ma Manasha Saree Kuthir..."
 2. Choose the **HTTP / API based (custom URL)** option.
 3. Gateway URL:
 
+Option A — stylish built-in message (recommended):
+
+```
+https://YOUR-APP.onrender.com/send?mobile=MOB
+```
+
+Option B — BUSY sends its own text:
+
 ```
 https://YOUR-APP.onrender.com/send?mobile=MOB&message=MSG
 ```
 
-With `API_KEY` protection enabled:
-
-```
-https://YOUR-APP.onrender.com/send?mobile=MOB&message=MSG&key=YOUR_API_KEY
-```
+With `API_KEY` protection enabled, add `&key=YOUR_API_KEY` to either URL.
 
 4. Save. Then save/print an invoice with the SMS option enabled — the customer gets it on WhatsApp.
+
+> **Stylish message guaranteed:** on Render set the environment variable `FORCE_DEFAULT_MESSAGE` = `true`. Then even if BUSY sends its own MSG text, customers always receive the stylish thank-you message below.
 
 Notes for BUSY:
 
@@ -90,17 +97,25 @@ Notes for BUSY:
 | `COUNTRY_CODE` | `91` | Prefix for 10-digit customer numbers. India = `91`, Bangladesh = `880`. Numbers starting with `+` or with country code already included are used as-is. |
 | `API_KEY` | *(empty)* | If set, `/send` requires `&key=...` (or `x-api-key` header). Recommended. |
 | `DEFAULT_MESSAGE` | see below | Used when no message text is passed. Use `\n` for line breaks. |
+| `FORCE_DEFAULT_MESSAGE` | `false` | Set `true` to always send `DEFAULT_MESSAGE`, ignoring any MSG text BUSY passes. |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
 | `SESSION_DIR` | `./auth` | WhatsApp session folder. |
 | `LOG_LEVEL` | `warn` | Baileys log level (`info` for more detail). |
 
-Default message:
+Stylish default message (WhatsApp shows *bold* and _italic_):
 
 ```
-Thanks For Shopping - Ma Manasha Saree Kuthir
+🛍️ *MA MANASHA SAREE KUTHIR* 🛍️
 
-Join Community For Daily Updates:
-https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2
+✨ *Thank You for Shopping!* ✨
+_Your happiness is our priority_ 💖
+
+━━━━━━━━━━━━━━━━━━
+📢 *JOIN OUR COMMUNITY*
+👉 Daily Updates • New Arrivals • Offers
+🔗 https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2
+
+💚 *Ma Manasha Saree Kuthir* 💚
 ```
 
 ## Quick test (browser)
@@ -153,9 +168,9 @@ node index.js
 
 1. Render.com এ গিয়ে **New → Web Service** → GitHub repo সিলেক্ট করুন।
 2. Build: `npm install`, Start: `npm start`, Plan: Free।
-3. Environment-এ `COUNTRY_CODE` দিন (ভারত = `91`, বাংলাদেশ = `880`), চাইলে `API_KEY`-ও।
+3. Environment-এ `COUNTRY_CODE` দিন (ভারত = `91`, বাংলাদেশ = `880`), চাইলে `API_KEY`-ও। স্টাইলিশ মেসেজ নিশ্চিত করতে `FORCE_DEFAULT_MESSAGE` = `true` দিন।
 4. Deploy শেষে সাইট লিংক খুলুন → ফোনে WhatsApp → **Linked devices** → QR স্ক্যান করুন।
 5. BUSY → **Administration → Configuration → SMS Configuration**-এ Gateway URL দিন:
-   `https://আপনার-অ্যাপ.onrender.com/send?mobile=MOB&message=MSG`
-6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ "Thanks For Shopping..." মেসেজ চলে যাবে।
+   `https://আপনার-অ্যাপ.onrender.com/send?mobile=MOB`
+6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ স্টাইলিশ "Thank You for Shopping" মেসেজ চলে যাবে (Render-এ `FORCE_DEFAULT_MESSAGE=true` রাখলে BUSY যা-ই MSG-তে পাঠাক, এই স্টাইলিশ মেসেজই যাবে)।
 7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায়, **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
