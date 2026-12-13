@@ -1,5 +1,7 @@
 node_modules/
 auth/
+media/
+store.json
 .env
 *.log
 npm-debug.log*
