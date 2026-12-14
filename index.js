@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.4.1)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.4.2)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -21,6 +21,17 @@
  *   message text missing or empty) can be diagnosed from the dashboard.
  *   Wider mobile/message alias coverage, and the /send JSON reply carries a
  *   NO_MESSAGE_TEXT_FROM_BUSY warning when BUSY sends no message text.
+ * v1.4.2: ROOT-CAUSE FIX for "only one message goes". BUSY replaces its
+ *   "message" placeholder EVERYWHERE in the gateway URL, so a URL like
+ *   "...&message=message" arrives here with the whole SMS text as the
+ *   PARAMETER NAME (and value): "?mobile=7407675702&Dear 'X', Please find
+ *   attached 'Sales Invoice' for Rs. 1.00 ...=Dear 'X', ...". The server
+ *   now recovers the bill text from the raw request automatically, so the
+ *   current BUSY URL keeps working unchanged. The first message is also
+ *   rebuilt for BUSY's real wording ("Dear 'NAME', Please find attached
+ *   'Sales Invoice' for Rs. 1.00. Regards, MMSK" + files.busy.in PDF link):
+ *   a clean structured bill card (customer / date / bill no / amount /
+ *   invoice PDF link / regards) instead of the raw-text frame.
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -48,7 +59,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -104,11 +115,14 @@ function styleBusyDetails(raw) {
   ].join('\n');
 }
 
-// ---- v1.4.0: read bill details (amount / invoice no / customer name)
-// out of BUSY's own message text so the payment QR can be personalised.
+// ---- v1.4.0/v1.4.2: read bill details out of BUSY's own message text so the
+// bill card, the payment QR caption and the UPI note can be personalised.
+// Handles BUSY's real wording: "Dear 'TANMOY KUNDU', Please find attached
+// 'Sales Invoice' for Rs. 1.00. Regards, MMSK \r\nfiles.busy.in/?AdXGg3Fe9"
 function parseBusyBill(raw) {
   const text = String(raw || '');
-  const bill = { amount: null, invoice: null, name: null };
+  const bill = { amount: null, invoice: null, name: null, docType: null, date: null, fileLink: null, regards: null };
+  const clean = (s) => String(s || '').replace(/^['"\u2018\u2019]+|['"\u2018\u2019]+$/g, '').trim();
   // amount: "Rs. 1890.00" / "RS 1890" / "INR 1,890.50" / rupee-symbol 1890
   const amt = text.match(/(?:\b(?:rs|inr)\.?\s*|\u20B9\s*)([\d][\d,]*(?:\.\d{1,2})?)/i);
   if (amt) bill.amount = amt[1].replace(/,/g, '');
@@ -118,13 +132,56 @@ function parseBusyBill(raw) {
     text.match(/(?:invoice|bill)\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\/\-.]*\d[A-Za-z0-9\/\-.]*)/i) ||
     text.match(/#\s*([A-Za-z0-9][A-Za-z0-9\/\-]*\d[A-Za-z0-9\/\-]*)/);
   if (inv) bill.invoice = inv[1].trim();
-  // customer name: "Dear <Name>," (generic "Dear Customer" is ignored)
-  const nm = text.match(/\bDear\s+([^,\n]{2,60}),/i);
+  // document type: "Please find attached 'Sales Invoice'" (BUSY wording)
+  const doc =
+    text.match(/find attached\s+'([^']+)'/i) ||
+    text.match(/\b(sales invoice|purchase invoice|quotation|estimate|proforma invoice|credit note|delivery challan|sales return)\b/i);
+  if (doc) bill.docType = clean(doc[1]);
+  // customer name: "Dear 'PRALAY HALDAR'," or "Dear PRALAY HALDAR,"
+  // (generic "Dear Customer" is ignored)
+  const nm = text.match(/\bDear\s+'([^']+)'/i) || text.match(/\bDear\s+([^,\n]{2,60}),/i);
   if (nm) {
-    const n = nm[1].trim().replace(/\s+/g, ' ');
+    const n = clean(nm[1]).replace(/\s+/g, ' ');
     if (n && !/^customer$/i.test(n)) bill.name = n;
   }
+  // bill date: "dated 14-12-2026" / "Date: 14/12/2026"
+  const dt = text.match(/(?:dated?|date)\s*[:\-]?\s*(\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4})/i);
+  if (dt) bill.date = dt[1];
+  // BUSY cloud invoice PDF link: "files.busy.in/?AdXGg3Fe9"
+  const fl = text.match(/((?:https?:\/\/)?files\.busy\.in\/[^\s'"<>]+)/i);
+  if (fl) bill.fileLink = fl[1].replace(/[.,]+$/, '');
+  // sign-off: "Regards, MMSK"
+  const rg = text.match(/\bregards,?\s*([^\r\n]+)/i);
+  if (rg) bill.regards = rg[1].trim().slice(0, 40);
   return bill;
+}
+
+// v1.4.2: build the FIRST message for BUSY's real bill wording -- a clean
+// structured bill card (customer / date / bill no / amount / invoice PDF
+// link / regards). If nothing was parsed, fall back to the old stylish
+// frame around BUSY's own text (styleBusyDetails).
+function buildBillDetails(raw, bill) {
+  const text = String(raw || '').trim();
+  if (!text) return text;
+  if (!bill) bill = parseBusyBill(text);
+  // structured card only for real bill indicators (amount / invoice no /
+  // document type); anything else keeps the plain stylish frame
+  if (!bill.amount && !bill.invoice && !bill.docType) return styleBusyDetails(text);
+  const line = '\u2501'.repeat(18);
+  const rows = [
+    '\u{1F9FE} *MA MANASHA SAREE KUTHIR* \u{1F9FE}',
+    line,
+    '',
+    '\u{1F4C4} *NEW ' + (bill.docType ? String(bill.docType).toUpperCase() : 'BILL GENERATED') + '*',
+    '',
+  ];
+  if (bill.name) rows.push('\u{1F464} Customer: *' + bill.name + '*');
+  if (bill.date) rows.push('\u{1F4C5} Date: *' + bill.date + '*');
+  if (bill.invoice) rows.push('\u{1F9FE} Bill No: *' + bill.invoice + '*');
+  if (bill.amount) rows.push('\u{1F4B0} Amount: *Rs. ' + bill.amount + '*');
+  if (bill.fileLink) rows.push('', '\u{1F517} ' + bill.fileLink);
+  rows.push('', line, '\u{1F48C} _Regards, ' + (bill.regards || 'MA MANASHA SAREE KUTHIR') + '_');
+  return rows.join('\n');
 }
 
 // v1.4.0: UPI deep-link. The `tn` note is what the shop sees as the
@@ -136,7 +193,7 @@ function buildUpiUri(bill) {
     'cu=INR',
   ];
   if (bill.amount) parts.push('am=' + bill.amount);
-  const note = [bill.name, bill.invoice].filter(Boolean).join(' - ') || 'Bill payment';
+  const note = [bill.name, bill.invoice || bill.docType].filter(Boolean).join(' - ') || 'Bill payment';
   parts.push('tn=' + encodeURIComponent(note.slice(0, 50)));
   return 'upi://pay?' + parts.join('&');
 }
@@ -145,9 +202,11 @@ function buildUpiUri(bill) {
 function buildPaymentCaption(bill) {
   const line = '\u2501'.repeat(18);
   const rows = ['\u{1F4B3} *PLEASE CLEAR YOUR BILL PAYMENT* \u{1F4B3}', ''];
+  if (bill.name) rows.push('\u{1F464} Customer: *' + bill.name + '*');
+  if (bill.docType && !bill.invoice) rows.push('\u{1F9FE} ' + bill.docType);
   if (bill.invoice) rows.push('\u{1F9FE} Invoice: *' + bill.invoice + '*');
   if (bill.amount) rows.push('\u{1F4B0} Amount: *Rs. ' + bill.amount + '*');
-  if (bill.invoice || bill.amount) rows.push('');
+  if (bill.name || bill.invoice || bill.amount) rows.push('');
   rows.push(
     '\u{1F4F1} Scan this QR with any UPI app',
     '(GPay \u2022 PhonePe \u2022 Paytm \u2022 BHIM)',
@@ -180,6 +239,7 @@ async function buildPaymentQr(busyText) {
       amount: bill.amount,
       invoice: bill.invoice,
       name: bill.name,
+      docType: bill.docType,
     };
   } catch (e) {
     console.error('[PAYMENT] QR generation failed: ' + (e && e.message));
@@ -353,6 +413,66 @@ function summarizeParams(params) {
     for (const k of Object.keys(params || {})) {
       const v = String(params[k] === undefined || params[k] === null ? '' : params[k]);
       out[k] = v.length > 120 ? v.slice(0, 117) + '...' : v;
+    }
+    return JSON.stringify(out);
+  } catch (_) {
+    return undefined;
+  }
+}
+
+// v1.4.2: message-parameter aliases, shared by the alias lookup and the
+// raw-parameter recovery below.
+const MESSAGE_PARAM_ALIASES = [
+  'msg', 'message', 'text', 'sms', 'smsbody', 'sms_body', 'body',
+  'message_text', 'sms_text', 'msgbody', 'msg_body', 'smscontent',
+  'sms_content', 'textmessage', 'text_message', 'sms_message',
+  'messagebody', 'message_body', 'sms_text_message',
+];
+
+// v1.4.2: BUSY replaces its "message" placeholder EVERYWHERE in the gateway
+// URL. With a URL like "...&message=message" the request arrives as
+//   ?mobile=7407675702&Dear 'TANMOY KUNDU', Please find attached 'Sales
+//   Invoice' for Rs. 1.00. Regards, MMSK \r\nfiles.busy.in/?AdXGg3Fe9=Dear
+//   'TANMOY KUNDU', Please find attached 'Sales Invoice' for Rs. 1.00 ...
+// i.e. the whole SMS text is the PARAMETER NAME (and its value). Detect
+// such a parameter and return the bill text so the three-message flow works
+// even with BUSY's current URL configuration.
+function looksLikeBillText(s) {
+  const t = String(s || '');
+  if (t.trim().length < 15) return false;
+  if (/^-?\d+(\.\d+)?$/.test(t.trim())) return false; // a bare number = mobile
+  return (
+    /\bdear\b/i.test(t) ||
+    /find attached/i.test(t) ||
+    /\b(?:rs|inr)\.?\s*\d/i.test(t) ||
+    /\binvoice\b/i.test(t)
+  );
+}
+
+// scan the ORIGINAL (not lower-cased) query/body entries of a /send request:
+// prefer a param whose VALUE is the bill text (keeps original casing), then
+// one whose KEY is the bill text (BUSY's mangled "text=text" shape).
+function findMessageInRawEntries(entries, aliasNames) {
+  const aliases = new Set((aliasNames || []).map((a) => String(a).toLowerCase()));
+  for (const [k, v] of entries || []) {
+    if (aliases.has(String(k).toLowerCase())) continue;
+    if (looksLikeBillText(v)) return String(v);
+  }
+  for (const [k, v] of entries || []) {
+    if (aliases.has(String(k).toLowerCase())) continue;
+    if (looksLikeBillText(k)) return String(k);
+  }
+  return undefined;
+}
+
+// v1.4.2: raw_params dump built from the ORIGINAL request entries, so the
+// dashboard shows BUSY's parameter names with their real casing.
+function summarizeRawEntries(entries) {
+  try {
+    const out = {};
+    for (const [k, v] of entries || []) {
+      const s = String(v === undefined || v === null ? '' : v);
+      out[String(k)] = s.length > 120 ? s.slice(0, 117) + '...' : s;
     }
     return JSON.stringify(out);
   } catch (_) {
@@ -951,8 +1071,9 @@ app.get('/check', async (req, res) => {
 // SMS-gateway endpoint that BUSY calls
 app.all('/send', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawEntries = Object.entries(req.query || {}).concat(Object.entries(body));
   const params = lowerKeys(Object.assign({}, req.query || {}, body));
-  const rawParams = summarizeParams(params); // v1.4.1 diagnostics
+  const rawParams = summarizeRawEntries(rawEntries); // v1.4.2: original-case params
   const source = params.source === 'dashboard' ? 'dashboard' : 'busy';
 
   // optional API key protection
@@ -974,12 +1095,19 @@ app.all('/send', async (req, res) => {
     'number', 'num', 'phone', 'phone_no', 'phoneno', 'ph', 'to', 'msisdn',
     'customer_mobile', 'customerphone', 'customer_phone', 'customer_no', 'dest',
   ]);
-  let message = pickParam(params, [
-    'msg', 'message', 'text', 'sms', 'smsbody', 'sms_body', 'body',
-    'message_text', 'sms_text', 'msgbody', 'msg_body', 'smscontent',
-    'sms_content', 'textmessage', 'text_message', 'sms_message',
-    'messagebody', 'message_body', 'sms_text_message',
-  ]);
+  let message = pickParam(params, MESSAGE_PARAM_ALIASES);
+  let messageRecovered = false;
+  // v1.4.2: BUSY's "message=message" URL shape puts the SMS text into the
+  // parameter NAME. When no known message parameter matched, recover the
+  // bill text from the raw request entries so all three messages go out.
+  if (!message && source === 'busy') {
+    const recovered = findMessageInRawEntries(rawEntries, MESSAGE_PARAM_ALIASES);
+    if (recovered) {
+      message = recovered;
+      messageRecovered = true;
+      console.log('[SEND] message text recovered from raw request parameters (BUSY placeholder replaced in param name)');
+    }
+  }
   const imageUrl = params.image || params.photo || undefined;
 
   if (!mobile) {
@@ -1017,7 +1145,7 @@ app.all('/send', async (req, res) => {
   if (!message && !imageUrl) message = DEFAULT_MESSAGE;
   if (FORCE_DEFAULT_MESSAGE && source === 'busy') {
     if (busyText) {
-      message = styleBusyDetails(busyText);
+      message = buildBillDetails(busyText); // v1.4.2: structured bill card
       templateAfter = DEFAULT_MESSAGE;
     } else if (imageUrl) {
       templateAfter = DEFAULT_MESSAGE; // photo-only request: template follows the photo
