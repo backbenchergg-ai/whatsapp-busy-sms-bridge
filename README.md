@@ -1,6 +1,6 @@
 # WhatsApp ⇄ BUSY SMS Bridge
 
-Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**.
+Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled.
 
 BUSY thinks it is calling a normal SMS gateway. This app receives that HTTP request and delivers the message over WhatsApp through a WhatsApp Web (QR) login running on Render.
 
@@ -18,18 +18,75 @@ https://your-app.onrender.com/send?mobile=MOB&message=MSG
 This app (Node.js + Baileys, WhatsApp Web session)
         |
         v
-Customer's WhatsApp  ->  1) bill details (stylish frame)  2) thank-you template + community link
+Customer's WhatsApp  ->  1) bill details (stylish frame)
+                         2) UPI payment QR (bill amount pre-filled)
+                         3) thank-you template + community link
 ```
 
 - **MOB** and **MSG** are BUSY's own placeholders — BUSY replaces them with the customer number and the message text.
-- From **v1.3.0** every BUSY request delivers **two messages**: first BUSY's own bill-details text wrapped in a stylish frame (date/amount auto-bolded), then the built-in **stylish thank-you message** with your community link right after. Set `FORCE_DEFAULT_MESSAGE=false` to send only BUSY's text without the template.
+- **No `source` parameter is needed** (v1.4.0) — every `/send` request that is not a dashboard test is automatically treated as a BUSY bill.
 - If an old `DEFAULT_MESSAGE` env var exists on Render, **delete** it — since v1.2.2 the template lives in the code, env vars are no longer used.
+
+## The three messages per bill (v1.4.0)
+
+Every BUSY request delivers **three messages**, a few seconds apart so WhatsApp never blocks them:
+
+**1) BUSY bill details — stylish frame** (date and amount auto-bolded when detected):
+
+```
+🧾 *MA MANASHA SAREE KUTHIR* 🧾
+━━━━━━━━━━━━━━━━━━
+
+Dear Customer, dated *14-12-2026* for *Rs. 1890.00* has been generated. If there is a rejection of a product, you can change it within 100 days. - MA MANASHA SAREE KUTHIR
+
+━━━━━━━━━━━━━━━━━━
+```
+
+**2) UPI payment QR** — sent ~0.8 s later as an image. The QR is a UPI deep-link:
+
+```
+upi://pay?pa=MSMAAMANASASAREEKUTHIR.eazypay@icici&pn=MA%20MANASHA%20SAREE%20KUTHIR&am=1890.00&cu=INR&tn=<customer>-<invoice>
+```
+
+- `am=` — the bill amount is detected from BUSY's own text (`Rs. 1890.00`, `RS 1890`, `INR 1,890.50`, `₹1890` …). If no amount is found, the customer types the amount after scanning.
+- `tn=` (payment description) — customer name + invoice number when BUSY includes them (`Dear Rahul Kumar,` / `Invoice No: 123` / `#INV-7`), otherwise `Bill payment`.
+- Caption asks the customer to clear the payment — ignore if already paid:
+
+```
+💳 *PLEASE CLEAR YOUR BILL PAYMENT* 💳
+
+🧾 Invoice: *MSK/24-25/045*
+💰 Amount: *Rs. 1890.00*
+
+📱 Scan this QR with any UPI app
+(GPay • PhonePe • Paytm • BHIM)
+
+✅ _If you have already paid, please ignore this message._
+
+━━━━━━━━━━━━━━━━━━
+🏪 *MA MANASHA SAREE KUTHIR*
+```
+
+**3) Thank-you template** — the stylish MA MANASHA message with the community link right after:
+
+```
+🛍️ *MA MANASHA SAREE KUTHIR* 🛍️
+
+✨ *Thank You for Shopping!* ✨
+_Your happiness is our priority_ 💖
+
+━━━━━━━━━━━━━━━━━━
+📢 *JOIN OUR COMMUNITY*
+👉 Daily Updates • New Arrivals • Offers
+🔗 https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2
+```
 
 ## Features
 
 - WhatsApp login by QR code from a web dashboard (no server terminal needed)
-- Works with BUSY SMS API config (`MOB` / `MSG` placeholders)
+- Works with BUSY SMS API config (`MOB` / `MSG` placeholders) — no `source` parameter needed
 - Understands all common parameter aliases: `mobile`, `mob`, `number`, `phone`, `to` and `message`, `msg`, `text`, `sms`
+- **UPI payment QR** after every BUSY bill (v1.4.0): amount pre-filled from the bill text, UPI ID `MSMAAMANASASAREEKUTHIR.eazypay@icici`, "already paid? ignore" note in the caption
 - Optional `API_KEY` protection so nobody else can use your gateway
 - Queues messages and delivers them automatically once WhatsApp connects
 - **BUSY activity log** — see on the dashboard whether BUSY requests are arriving (time, number, message, sent/queued/failed)
@@ -38,7 +95,7 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)  2) thank-you template 
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
 - Self-ping keep-alive to reduce Render free-tier sleep
-- Stylish two-message flow fixed in the code (v1.3.0): bill details first, then the thank-you template; `FORCE_DEFAULT_MESSAGE` is **on by default** (set `false` to turn the template off). Dashboard test messages keep their own text.
+- Stylish flow fixed in the code: bill details first, payment QR second, thank-you template last. `FORCE_DEFAULT_MESSAGE` is **on by default** (set `false` to skip the bill-details frame + template; the payment QR stays on unless you also set `PAYMENT_QR_ENABLED=false`). Dashboard test messages keep their own text and never get a payment QR.
 
 > Logs, chats and the customer list are kept in memory + `store.json` inside the container. Render **redeploys** wipe them (the customer list rebuilds automatically from new bills and replies).
 
@@ -68,13 +125,13 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)  2) thank-you template 
 2. Choose the **HTTP / API based (custom URL)** option.
 3. Gateway URL:
 
-Option A — stylish built-in message (recommended):
+Option A — thank-you template only:
 
 ```
 https://YOUR-APP.onrender.com/send?mobile=MOB
 ```
 
-Option B — BUSY sends its own text:
+Option B — full flow (recommended): BUSY sends its own bill text, the customer gets the bill details frame + payment QR + thank-you template:
 
 ```
 https://YOUR-APP.onrender.com/send?mobile=MOB&message=MSG
@@ -82,14 +139,13 @@ https://YOUR-APP.onrender.com/send?mobile=MOB&message=MSG
 
 With `API_KEY` protection enabled, add `&key=YOUR_API_KEY` to either URL.
 
-4. Save. Then save/print an invoice with the SMS option enabled — the customer gets it on WhatsApp.
-
-> **Two messages per bill (v1.3.0):** with `message=MSG` the customer first gets BUSY's bill details in a stylish frame, then the stylish thank-you template below right after. Without `message=` only the thank-you template goes out. Keep `FORCE_DEFAULT_MESSAGE` = `true` (or unset — default is on); set it to `false` only if you do NOT want the template after BUSY's text.
+4. Save. Then save/print an invoice with the SMS option enabled — the customer gets everything on WhatsApp.
 
 Notes for BUSY:
 
 - If your BUSY version shows different placeholder names (for example `##Mobile##` / `##Message##`), use exactly what it shows — this server accepts all common aliases.
 - BUSY limits SMS length to 160 characters by default; increase that value in the same SMS Configuration screen (e.g. 999) so the full message goes out.
+- For the QR amount and the invoice number to appear, keep the bill amount (`Rs. ...`) and, if possible, the invoice number inside the SMS text template.
 
 ## Environment variables
 
@@ -98,48 +154,13 @@ Notes for BUSY:
 | `COUNTRY_CODE` | `91` | Prefix for 10-digit customer numbers. India = `91`, Bangladesh = `880`. Numbers starting with `+` or with country code already included are used as-is. |
 | `API_KEY` | *(empty)* | If set, `/send` requires `&key=...` (or `x-api-key` header). Recommended. |
 | `DEFAULT_MESSAGE` | *(removed in v1.2.2)* | No longer used — the exact template is built into the code. **Delete this env var on Render if it exists.** |
-| `FORCE_DEFAULT_MESSAGE` | `true` (v1.3.0) | On by default: after BUSY's own bill-details message, the built-in stylish thank-you template is sent as a second message. Set `false` to send only BUSY's MSG text. Dashboard test messages keep their own text. |
+| `FORCE_DEFAULT_MESSAGE` | `true` | On by default: BUSY bill text goes out in a stylish frame, then the built-in thank-you template follows. Set `false` to send only BUSY's raw text. The payment QR is independent of this switch. Dashboard test messages keep their own text. |
+| `PAYMENT_UPI_ID` | `MSMAAMANASASAREEKUTHIR.eazypay@icici` | UPI ID encoded inside the payment QR (v1.4.0). |
+| `PAYMENT_PAYEE_NAME` | `MA MANASHA SAREE KUTHIR` | Payee name the customer's UPI app shows after scanning (v1.4.0). |
+| `PAYMENT_QR_ENABLED` | `true` | Set `false` to stop sending the payment QR after bills (v1.4.0). |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
 | `SESSION_DIR` | `./auth` | WhatsApp session folder. |
 | `LOG_LEVEL` | `warn` | Baileys log level (`info` for more detail). |
-
-BUSY's own bill-details message (MSG) goes out FIRST, wrapped like this (date and amount bolded automatically when detected):
-
-```
-🧾 *MA MANASHA SAREE KUTHIR* 🧾
-━━━━━━━━━━━━━━━━━━
-
-Dear Customer, dated *14-12-2026* for *Rs. 1890.00* has been generated. If there is a rejection of a product, you can change it within 100 days. - MA MANASHA SAREE KUTHIR
-
-━━━━━━━━━━━━━━━━━━
-```
-
-Then the stylish thank-you template goes right after (WhatsApp shows *bold* and _italic_):
-
-```
-🛍️ *MA MANASHA SAREE KUTHIR* 🛍️
-
-✨ *Thank You for Shopping!* ✨
-_Your happiness is our priority_ 💖
-
-━━━━━━━━━━━━━━━━━━
-📢 *JOIN OUR COMMUNITY*
-👉 Daily Updates • New Arrivals • Offers
-🔗 https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2
-```
-
-## STOP / START unsubscribe
-
-Customers control their own messages — no dashboard action needed:
-
-| Customer replies | Result |
-|---|---|
-| `STOP`, `UNSUBSCRIBE`, `UNSUB`, `BLOCK` | Unsubscribed + stylish confirmation. BUSY bills, queued messages and broadcast no longer reach them. |
-| `START`, `SUBSCRIBE`, `RESUBSCRIBE` | Subscribed again + welcome-back message. |
-
-- Matching is case-insensitive and the reply must be just the keyword (e.g. `STOP` or `stop!`).
-- The dashboard **Broadcast** tab shows the unsubscribed list and a **Resubscribe** button for manual re-adding.
-- Logs tab shows `unsubscribed` / `resubscribed` / `skipped (UNSUBSCRIBED)` entries.
 
 ## Quick test (browser)
 
@@ -147,11 +168,13 @@ Customers control their own messages — no dashboard action needed:
 https://YOUR-APP.onrender.com/send?mobile=9876543210
 ```
 
-Leave `message` empty to send only the thank-you template, or pass your own text to see the full BUSY flow (your text in a stylish frame + the template after it):
+Leave `message` empty to send only the thank-you template, or pass your own text to see the full BUSY flow (stylish frame + payment QR + template):
 
 ```
-https://YOUR-APP.onrender.com/send?mobile=9876543210&message=Hello%20from%20my%20shop
+https://YOUR-APP.onrender.com/send?mobile=9876543210&message=Dear%20Rahul%20Kumar,%20Invoice%20No%20123%20dated%2014-12-2026%20for%20Rs.%201890.00%20has%20been%20generated.%20-%20MA%20MANASHA%20SAREE%20KUTHIR
 ```
+
+The JSON reply shows what follows the bill: `"following": ["payment", "template"]`, the detected `amount`, `invoice` and the `upi` deep-link — useful to verify the QR before a real bill.
 
 ## Endpoints
 
@@ -168,7 +191,7 @@ https://YOUR-APP.onrender.com/send?mobile=9876543210&message=Hello%20from%20my%2
 | `/unsub` | List of unsubscribed customers (JSON) |
 | `/unsub/remove` | POST `{number}` — manually resubscribe a customer |
 | `/check?mobile=..` | Check whether a number is registered on WhatsApp |
-| `/status` | JSON connection status (includes `customers`, `unsubscribed` and `unread` counters) |
+| `/status` | JSON connection status (includes `version`, `payment_qr`, `payment_upi_id`, `customers`, `unsubscribed`, `unread`) |
 | `/qr` | JSON + QR image for login |
 | `/media/..` | Photos customers sent you (downloaded by the app) |
 | `/ping` | Health check |
@@ -177,6 +200,7 @@ https://YOUR-APP.onrender.com/send?mobile=9876543210&message=Hello%20from%20my%2
 
 - This uses WhatsApp through an unofficial library (Baileys). Automation is against WhatsApp's Terms of Service — use a dedicated business number, keep volume low, at your own risk.
 - The customer's number must have WhatsApp installed.
+- UPI QR opens the customer's UPI app (GPay/PhonePe/Paytm) with shop, amount and note pre-filled — the customer still confirms the payment with their PIN. Money always goes to your ICICI eazypay account.
 - Never share or commit the `auth/` folder — it contains your WhatsApp session.
 
 ## Run locally
@@ -193,10 +217,10 @@ node index.js
 
 1. Render.com এ গিয়ে **New → Web Service** → GitHub repo সিলেক্ট করুন।
 2. Build: `npm install`, Start: `npm start`, Plan: Free।
-3. Environment-এ `COUNTRY_CODE` দিন (ভারত = `91`, বাংলাদেশ = `880`), চাইলে `API_KEY`-ও। পুরনো `DEFAULT_MESSAGE` env var থাকলে **Delete** করুন — v1.3.0 থেকে BUSY রিকোয়েস্টে দুটো মেসেজ যায়: আগে বিল ডিটেইলস (স্টাইলিশ ফ্রেমে), পরে স্টাইলিশ টেমপ্লেট (`FORCE_DEFAULT_MESSAGE` = `true`)।
+3. Environment-এ `COUNTRY_CODE` দিন (ভারত = `91`), চাইলে `API_KEY`-ও। পুরনো `DEFAULT_MESSAGE` env var থাকলে **Delete** করুন — v1.4.0 থেকে BUSY রিকোয়েস্টে **তিনটা মেসেজ** যায়: ① বিল ডিটেইলস (স্টাইলিশ ফ্রেমে) ② **পেমেন্ট QR** (বিলের amount আগে থেকে সেট করা, UPI ID `MSMAAMANASASAREEKUTHIR.eazypay@icici`) ③ স্টাইলিশ টেমপ্লেট। `source` প্যারামিটার লাগবে না।
 4. Deploy শেষে সাইট লিংক খুলুন → ফোনে WhatsApp → **Linked devices** → QR স্ক্যান করুন।
 5. BUSY → **Administration → Configuration → SMS Configuration**-এ Gateway URL দিন:
    `https://আপনার-অ্যাপ.onrender.com/send?mobile=MOB&message=MSG`
-6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ দুটো স্টাইলিশ মেসেজ যাবে — প্রথমে BUSY-র বিল ডিটেইলস, তার ঠিক পরেই "Thank You for Shopping" টেমপ্লেট (v1.3.0)। শুধু টেমপ্লেট পাঠাতে চাইলে Gateway URL-এ `message=MSG` বাদ দিন; টেমপ্লেট বাদ দিতে চাইলে `FORCE_DEFAULT_MESSAGE`=`false` করুন। পুরনো `DEFAULT_MESSAGE` env var **Delete** করা থাকা জরুরি।
-7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায়, **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
+6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ তিনটা স্টাইলিশ মেসেজ যাবে — আগে বিল ডিটেইলস, তারপর পেমেন্ট QR (amount সহ, লেখা থাকবে "already paid? ignore"), তার ঠিক পরেই "Thank You for Shopping" টেমপ্লেট। QR বাদ দিতে চাইলে `PAYMENT_QR_ENABLED`=`false`; টেমপ্লেট বাদ দিতে চাইলে `FORCE_DEFAULT_MESSAGE`=`false` করুন।
+7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায় (source: `busy` → `payment` → `template`), **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
 8. কাস্টমার **STOP** রিপ্লাই দিলে সে auto-unsubscribe হবে (BUSY মেসেজ ও broadcast তার কাছে আর যাবে না), **START** রিপ্লাই দিলে আবার subscribe হবে। Broadcast ট্যাবে unsubscribed লিস্ট ও Resubscribe বাটন আছে।
