@@ -176,6 +176,17 @@ https://YOUR-APP.onrender.com/send?mobile=9876543210&message=Dear%20Rahul%20Kuma
 
 The JSON reply shows what follows the bill: `"following": ["payment", "template"]`, the detected `amount`, `invoice` and the `upi` deep-link — useful to verify the QR before a real bill.
 
+## Troubleshooting
+
+**Only the thank-you template goes out (no bill details, no payment QR)?**
+That means BUSY called `/send` with the customer number but **without any message text** — the bill-details frame and the payment QR are built from BUSY's own message text, so nothing extra can go out. Fix it in BUSY → Administration → Configuration → **SMS Configuration**:
+
+1. The gateway URL must include the message parameter: `https://YOUR-APP.onrender.com/send?mobile=MOB&message=MSG` — use the exact placeholder names your BUSY version shows (some versions write `%MOB%` / `%MSG%`, others `#Mobile#` / `#Message#`).
+2. The SMS body/message template inside BUSY must not be empty — for example: `Dear {CustomerName}, Invoice {InvoiceNo} dated {Date} for Rs. {NetAmount} has been generated. - MA MANASHA SAREE KUTHIR`.
+3. Raise the SMS length limit in the same screen (160 → 999) so the full bill text is sent.
+
+Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact parameters BUSY sent — so you can see immediately whether the message text arrives and under which parameter name. The browser test reply also carries a `NO_MESSAGE_TEXT_FROM_BUSY` warning when the text is missing.
+
 ## Endpoints
 
 | Path | Purpose |
@@ -224,3 +235,4 @@ node index.js
 6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ তিনটা স্টাইলিশ মেসেজ যাবে — আগে বিল ডিটেইলস, তারপর পেমেন্ট QR (amount সহ, লেখা থাকবে "already paid? ignore"), তার ঠিক পরেই "Thank You for Shopping" টেমপ্লেট। QR বাদ দিতে চাইলে `PAYMENT_QR_ENABLED`=`false`; টেমপ্লেট বাদ দিতে চাইলে `FORCE_DEFAULT_MESSAGE`=`false` করুন।
 7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায় (source: `busy` → `payment` → `template`), **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
 8. কাস্টমার **STOP** রিপ্লাই দিলে সে auto-unsubscribe হবে (BUSY মেসেজ ও broadcast তার কাছে আর যাবে না), **START** রিপ্লাই দিলে আবার subscribe হবে। Broadcast ট্যাবে unsubscribed লিস্ট ও Resubscribe বাটন আছে।
+9. শুধু "Thank You" টেমপ্লেট গেলে (বিল ডিটেইলস/QR না গেলে) বুঝতে হবে BUSY থেকে message টেক্সট আসছে না — BUSY-র SMS Configuration-এ Gateway URL-এ `&message=MSG` (আপনার BUSY যে placeholder দেখায়) আছে কিনা আর SMS body খালি কিনা চেক করুন। Dashboard Logs-এ এখন `raw_params` দেখায় BUSY আসলে কী কী প্যারামিটার পাঠাচ্ছে।
