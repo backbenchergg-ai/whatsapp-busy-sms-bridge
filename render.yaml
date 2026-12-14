@@ -18,7 +18,7 @@ services:
       - key: DEFAULT_MESSAGE
         sync: false          # optional - custom message, use \n for new line
       - key: FORCE_DEFAULT_MESSAGE
-        value: "true"        # always send the stylish default message, even if BUSY passes MSG
+        value: "true"        # v1.3.0: BUSY request = bill details (styled) first, then the thank-you template
     # For 24/7 session persistence on a paid plan, add a disk:
     # disks:
     #   - name: wa-session
