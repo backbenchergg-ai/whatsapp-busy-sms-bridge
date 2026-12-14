@@ -1,10 +1,16 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.2.2)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.3.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
  * This server forwards that message to the customer through
  * WhatsApp using a WhatsApp Web (QR) session (Baileys).
+ *
+ * v1.3.0: a BUSY request now delivers TWO stylish messages --
+ *   1) BUSY's own bill-details text, wrapped in a stylish frame
+ *      (date and amount are auto-bolded when detected)
+ *   2) the MA MANASHA SAREE KUTHIR thank-you template right after
+ * Dashboard test messages keep their own text (single message).
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -32,7 +38,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.2.2';
+const VERSION = '1.3.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -41,9 +47,10 @@ const MEDIA_DIR = process.env.MEDIA_DIR || path.join(__dirname, 'media');
 const STORE_FILE = process.env.STORE_FILE || path.join(__dirname, 'store.json');
 const KEEP_ALIVE = String(process.env.KEEP_ALIVE || 'true').toLowerCase() !== 'false';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'warn';
-// v1.2.2: BUSY requests ALWAYS get the stylish DEFAULT_MESSAGE template — on by default,
-// no Render env var needed. Set FORCE_DEFAULT_MESSAGE=false to allow BUSY's own MSG text.
-// (dashboard test messages keep their own text)
+// v1.3.0: BUSY requests send BUSY's own details text FIRST (in a stylish
+// frame), then the DEFAULT_MESSAGE template right after. Set
+// FORCE_DEFAULT_MESSAGE=false to send only BUSY's own text without the
+// template. (dashboard test messages always keep their own text)
 const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'true').toLowerCase() !== 'false';
 
 // exact MA MANASHA SAREE KUTHIR template is built into the code on purpose:
@@ -54,11 +61,31 @@ const DEFAULT_MESSAGE = [
       '\u2728 *Thank You for Shopping!* \u2728',
       '_Your happiness is our priority_ \u{1F496}',
       '',
-      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
+      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
       '\u{1F4E2} *JOIN OUR COMMUNITY*',
       '\u{1F449} Daily Updates \u2022 New Arrivals \u2022 Offers',
       '\u{1F517} https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2',
     ].join('\n');
+
+// v1.3.0: wrap BUSY's own bill-details text in a stylish frame.
+// Date and amount are auto-bolded when the usual BUSY wording is found;
+// everything else is kept exactly as BUSY sent it.
+function styleBusyDetails(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return text;
+  const line = '\u2501'.repeat(18);
+  const body = text
+    .replace(/dated\s*[:\-]?\s*(\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4})/i, 'dated *$1*')
+    .replace(/\b((?:rs|inr)\.?\s*)([\d][\d,]*(?:\.\d{1,2})?)/i, '*$1$2*');
+  return [
+    '\u{1F9FE} *MA MANASHA SAREE KUTHIR* \u{1F9FE}',
+    line,
+    '',
+    body,
+    '',
+    line,
+  ].join('\n');
+}
 
 // ---- STOP / START unsubscribe keywords (customer reply text) ----
 const STOP_RE = /^\s*(stop|unsubscribe|unsub|block)\s*[!.,]*\s*$/i;
@@ -531,6 +558,19 @@ async function flushQueue() {
       console.log('[SEND] ok -> ' + target);
       addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'sent' });
       addChatMessage(normalizeNumber(target), 'out', { text: item.message || '[photo]', mediaKind: img ? 'image' : null, source: 'busy' });
+      // v1.3.0: deliver the default template right after BUSY's details
+      if (item.extra) {
+        await new Promise((r) => setTimeout(r, 800));
+        try {
+          await sock.sendMessage(target, { text: item.extra });
+          console.log('[SEND] template ok -> ' + target);
+          addLog({ source: 'template', mobile: normalizeNumber(target), message: '[MA MANASHA default template]', status: 'sent' });
+          addChatMessage(normalizeNumber(target), 'out', { text: item.extra, source: 'template' });
+        } catch (e2) {
+          console.error('[SEND] template failed -> ' + target + ': ' + (e2 && e2.message));
+          addLog({ source: 'template', mobile: normalizeNumber(target), message: '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
+        }
+      }
     } catch (e) {
       console.error('[SEND] failed -> ' + target + ': ' + (e && e.message));
       addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
@@ -831,8 +871,21 @@ app.all('/send', async (req, res) => {
     });
   }
 
+  // v1.3.0: a BUSY request delivers TWO messages --
+  //   1) BUSY's own bill-details text, wrapped in a stylish frame
+  //   2) the MA MANASHA SAREE KUTHIR thank-you template right after
+  // (dashboard test messages keep their own text and get no template)
+  const busyText = message;
+  let templateAfter = null;
   if (!message && !imageUrl) message = DEFAULT_MESSAGE;
-  if (FORCE_DEFAULT_MESSAGE && source === 'busy') message = DEFAULT_MESSAGE; // override BUSY MSG text only
+  if (FORCE_DEFAULT_MESSAGE && source === 'busy') {
+    if (busyText) {
+      message = styleBusyDetails(busyText);
+      templateAfter = DEFAULT_MESSAGE;
+    } else if (imageUrl) {
+      templateAfter = DEFAULT_MESSAGE; // photo-only request: template follows the photo
+    }
+  }
 
   // connected -> send now
   if (state === 'connected' && sock) {
@@ -864,7 +917,22 @@ app.all('/send', async (req, res) => {
       const number = normalizeNumber(target);
       addLog({ source, mobile: number, message: message || '[photo]', status: 'sent' });
       addChatMessage(number, 'out', { text: message || '[photo]', mediaKind: img ? 'image' : null, source });
-      return res.json({ success: true, to: target, queued: false });
+      // v1.3.0: send the default template right after BUSY's own details
+      let templateSent = false;
+      if (templateAfter) {
+        await new Promise((r) => setTimeout(r, 800));
+        try {
+          await sock.sendMessage(target, { text: templateAfter });
+          templateSent = true;
+          console.log('[SEND] template ok -> ' + target);
+          addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'sent' });
+          addChatMessage(number, 'out', { text: templateAfter, source: 'template' });
+        } catch (e2) {
+          console.error('[SEND] template failed -> ' + target + ': ' + (e2 && e2.message));
+          addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
+        }
+      }
+      return res.json({ success: true, to: target, queued: false, template_sent: templateSent });
     } catch (e) {
       console.error('[SEND] error -> ' + jid + ': ' + (e && e.message));
       addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
@@ -878,13 +946,14 @@ app.all('/send', async (req, res) => {
     return res.json({ success: false, skipped: true, error: 'UNSUBSCRIBED', note: 'Customer replied STOP. Message not queued.' });
   }
   if (queue.length >= 200) queue.shift();
-  queue.push({ mobile, message: message || DEFAULT_MESSAGE, image: imageUrl || null });
+  queue.push({ mobile, message: message || DEFAULT_MESSAGE, image: imageUrl || null, extra: templateAfter });
   addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued' });
   console.log('[QUEUE] message queued for ' + jid + ' (WhatsApp state: ' + state + ')');
   return res.status(202).json({
     success: true,
     queued: true,
     to: jid,
+    template_queued: Boolean(templateAfter),
     note: 'WhatsApp is not connected yet. The message will be delivered automatically after QR login.',
   });
 });
