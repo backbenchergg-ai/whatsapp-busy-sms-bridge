@@ -22,8 +22,8 @@ Customer's WhatsApp  ->  stylish thank-you message (bold/emoji design + communit
 ```
 
 - **MOB** and **MSG** are BUSY's own placeholders — BUSY replaces them with the customer number and the message text.
-- If BUSY sends no message text (or `FORCE_DEFAULT_MESSAGE=true` is set), the built-in **stylish thank-you message** with your community link is sent.
-- Recommended: set `FORCE_DEFAULT_MESSAGE=true` on Render so the stylish message always goes out, no matter what BUSY puts in MSG.
+- From **v1.2.2** the built-in **stylish thank-you message** with your community link ALWAYS goes out for BUSY requests — no env var needed (set `FORCE_DEFAULT_MESSAGE=false` to disable).
+- If an old `DEFAULT_MESSAGE` env var exists on Render, **delete** it — since v1.2.2 the template lives in the code, env vars are no longer used.
 
 ## Features
 
@@ -38,7 +38,7 @@ Customer's WhatsApp  ->  stylish thank-you message (bold/emoji design + communit
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
 - Self-ping keep-alive to reduce Render free-tier sleep
-- Customisable default message via `DEFAULT_MESSAGE`
+- Stylish default message fixed in the code (v1.2.2); `FORCE_DEFAULT_MESSAGE` is **on by default** (set `false` to turn off)
 
 > Logs, chats and the customer list are kept in memory + `store.json` inside the container. Render **redeploys** wipe them (the customer list rebuilds automatically from new bills and replies).
 
@@ -84,7 +84,7 @@ With `API_KEY` protection enabled, add `&key=YOUR_API_KEY` to either URL.
 
 4. Save. Then save/print an invoice with the SMS option enabled — the customer gets it on WhatsApp.
 
-> **Stylish message guaranteed:** on Render set the environment variable `FORCE_DEFAULT_MESSAGE` = `true`. Then even if BUSY sends its own MSG text, customers always receive the stylish thank-you message below.
+> **Stylish message guaranteed (v1.2.2):** BUSY requests always get the stylish thank-you message below — this is the built-in default, no env var needed. On Render, if an old `DEFAULT_MESSAGE` env var exists, **delete** it, and keep `FORCE_DEFAULT_MESSAGE` = `true` (or unset — default is on).
 
 Notes for BUSY:
 
@@ -97,8 +97,8 @@ Notes for BUSY:
 |---|---|---|
 | `COUNTRY_CODE` | `91` | Prefix for 10-digit customer numbers. India = `91`, Bangladesh = `880`. Numbers starting with `+` or with country code already included are used as-is. |
 | `API_KEY` | *(empty)* | If set, `/send` requires `&key=...` (or `x-api-key` header). Recommended. |
-| `DEFAULT_MESSAGE` | see below | Used when no message text is passed. Use `\n` for line breaks. |
-| `FORCE_DEFAULT_MESSAGE` | `false` | Set `true` to always send `DEFAULT_MESSAGE` on BUSY requests, ignoring any MSG text BUSY passes. Dashboard test messages keep their own text. |
+| `DEFAULT_MESSAGE` | *(removed in v1.2.2)* | No longer used — the exact template is built into the code. **Delete this env var on Render if it exists.** |
+| `FORCE_DEFAULT_MESSAGE` | `true` (v1.2.2) | On by default: BUSY requests always send the built-in stylish message, ignoring any MSG text BUSY passes. Set `false` to let BUSY's MSG text through. Dashboard test messages keep their own text. |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
 | `SESSION_DIR` | `./auth` | WhatsApp session folder. |
 | `LOG_LEVEL` | `warn` | Baileys log level (`info` for more detail). |
@@ -182,10 +182,10 @@ node index.js
 
 1. Render.com এ গিয়ে **New → Web Service** → GitHub repo সিলেক্ট করুন।
 2. Build: `npm install`, Start: `npm start`, Plan: Free।
-3. Environment-এ `COUNTRY_CODE` দিন (ভারত = `91`, বাংলাদেশ = `880`), চাইলে `API_KEY`-ও। স্টাইলিশ মেসেজ নিশ্চিত করতে `FORCE_DEFAULT_MESSAGE` = `true` দিন।
+3. Environment-এ `COUNTRY_CODE` দিন (ভারত = `91`, বাংলাদেশ = `880`), চাইলে `API_KEY`-ও। পুরনো `DEFAULT_MESSAGE` env var থাকলে **Delete** করুন — v1.2.2 থেকে স্টাইলিশ মেসেজ ডিফল্ট ভাবেই যায় (`FORCE_DEFAULT_MESSAGE` = `true`)।
 4. Deploy শেষে সাইট লিংক খুলুন → ফোনে WhatsApp → **Linked devices** → QR স্ক্যান করুন।
 5. BUSY → **Administration → Configuration → SMS Configuration**-এ Gateway URL দিন:
    `https://আপনার-অ্যাপ.onrender.com/send?mobile=MOB`
-6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ স্টাইলিশ "Thank You for Shopping" মেসেজ চলে যাবে (Render-এ `FORCE_DEFAULT_MESSAGE=true` রাখলে BUSY যা-ই MSG-তে পাঠাক, এই স্টাইলিশ মেসেজই যাবে)।
+6. বিল সেভ/প্রিন্ট করলেই কাস্টমারের WhatsApp-এ স্টাইলিশ "Thank You for Shopping" মেসেজ চলে যাবে (v1.2.2 থেকে এটা ডিফল্ট — BUSY যা-ই MSG-তে পাঠাক, এই স্টাইলিশ মেসেজই যাবে; পুরনো `DEFAULT_MESSAGE` env var **Delete** করা থাকা জরুরি)।
 7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায়, **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
 8. কাস্টমার **STOP** রিপ্লাই দিলে সে auto-unsubscribe হবে (BUSY মেসেজ ও broadcast তার কাছে আর যাবে না), **START** রিপ্লাই দিলে আবার subscribe হবে। Broadcast ট্যাবে unsubscribed লিস্ট ও Resubscribe বাটন আছে।

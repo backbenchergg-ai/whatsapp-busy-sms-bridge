@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.2.1)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.2.2)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -32,7 +32,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -41,19 +41,20 @@ const MEDIA_DIR = process.env.MEDIA_DIR || path.join(__dirname, 'media');
 const STORE_FILE = process.env.STORE_FILE || path.join(__dirname, 'store.json');
 const KEEP_ALIVE = String(process.env.KEEP_ALIVE || 'true').toLowerCase() !== 'false';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'warn';
-// when true, BUSY requests always use DEFAULT_MESSAGE even if BUSY passes its own MSG text
+// v1.2.2: BUSY requests ALWAYS get the stylish DEFAULT_MESSAGE template — on by default,
+// no Render env var needed. Set FORCE_DEFAULT_MESSAGE=false to allow BUSY's own MSG text.
 // (dashboard test messages keep their own text)
-const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'false').toLowerCase() === 'true';
+const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'true').toLowerCase() !== 'false';
 
-const DEFAULT_MESSAGE = process.env.DEFAULT_MESSAGE
-  ? process.env.DEFAULT_MESSAGE.replace(/\\n/g, '\n')
-  : [
+// exact MA MANASHA SAREE KUTHIR template is built into the code on purpose:
+// an old DEFAULT_MESSAGE env var on Render can no longer override it with stale text
+const DEFAULT_MESSAGE = [
       '\u{1F6CD}\uFE0F *MA MANASHA SAREE KUTHIR* \u{1F6CD}\uFE0F',
       '',
       '\u2728 *Thank You for Shopping!* \u2728',
       '_Your happiness is our priority_ \u{1F496}',
       '',
-      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
+      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
       '\u{1F4E2} *JOIN OUR COMMUNITY*',
       '\u{1F449} Daily Updates \u2022 New Arrivals \u2022 Offers',
       '\u{1F517} https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2',
