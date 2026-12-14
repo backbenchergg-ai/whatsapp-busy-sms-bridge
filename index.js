@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.4.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.4.1)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -16,6 +16,11 @@
  *      customer to clear the bill payment -- ignore if already paid.
  *   3) the MA MANASHA SAREE KUTHIR thank-you template right after
  * Dashboard test messages keep their own text (single message).
+ * v1.4.1: every /send log entry now also records the raw parameters BUSY
+ *   actually sent (raw_params in /logs) so a template-only send (BUSY's
+ *   message text missing or empty) can be diagnosed from the dashboard.
+ *   Wider mobile/message alias coverage, and the /send JSON reply carries a
+ *   NO_MESSAGE_TEXT_FROM_BUSY warning when BUSY sends no message text.
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -43,7 +48,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -338,6 +343,21 @@ function pickParam(params, names) {
     if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).trim();
   }
   return undefined;
+}
+
+// v1.4.1: compact dump of every parameter a /send request carried, stored in
+// /logs (raw_params) so a missing/empty BUSY message text can be diagnosed.
+function summarizeParams(params) {
+  try {
+    const out = {};
+    for (const k of Object.keys(params || {})) {
+      const v = String(params[k] === undefined || params[k] === null ? '' : params[k]);
+      out[k] = v.length > 120 ? v.slice(0, 117) + '...' : v;
+    }
+    return JSON.stringify(out);
+  } catch (_) {
+    return undefined;
+  }
 }
 
 // Convert any mobile format to a WhatsApp JID
@@ -932,13 +952,14 @@ app.get('/check', async (req, res) => {
 app.all('/send', async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const params = lowerKeys(Object.assign({}, req.query || {}, body));
+  const rawParams = summarizeParams(params); // v1.4.1 diagnostics
   const source = params.source === 'dashboard' ? 'dashboard' : 'busy';
 
   // optional API key protection
   if (API_KEY) {
     const key = pickParam(params, ['key', 'api_key', 'apikey', 'token']) || req.get('x-api-key') || '';
     if (key !== API_KEY) {
-      addLog({ source, mobile: params.mob || params.mobile || '', message: params.msg || params.message || '', status: 'blocked', error: 'INVALID_KEY' });
+      addLog({ source, mobile: params.mob || params.mobile || '', message: params.msg || params.message || '', status: 'blocked', error: 'INVALID_KEY', raw_params: rawParams });
       return res.status(401).json({
         success: false,
         error: 'INVALID_KEY',
@@ -949,29 +970,33 @@ app.all('/send', async (req, res) => {
 
   // BUSY placeholders: MOB (mobile number) and MSG (message text)
   const mobile = pickParam(params, [
-    'mob', 'mobile', 'mobile_no', 'mobileno', 'number', 'num',
-    'phone', 'ph', 'to', 'msisdn', 'customer_mobile', 'dest',
+    'mob', 'mobile', 'mobile_no', 'mobileno', 'mobilenumber', 'mobile_number',
+    'number', 'num', 'phone', 'phone_no', 'phoneno', 'ph', 'to', 'msisdn',
+    'customer_mobile', 'customerphone', 'customer_phone', 'customer_no', 'dest',
   ]);
   let message = pickParam(params, [
-    'msg', 'message', 'text', 'sms', 'smsbody', 'body', 'message_text',
+    'msg', 'message', 'text', 'sms', 'smsbody', 'sms_body', 'body',
+    'message_text', 'sms_text', 'msgbody', 'msg_body', 'smscontent',
+    'sms_content', 'textmessage', 'text_message', 'sms_message',
+    'messagebody', 'message_body', 'sms_text_message',
   ]);
   const imageUrl = params.image || params.photo || undefined;
 
   if (!mobile) {
-    addLog({ source, mobile: '', message: message || '', status: 'failed', error: 'MISSING_MOBILE' });
+    addLog({ source, mobile: '', message: message || '', status: 'failed', error: 'MISSING_MOBILE', raw_params: rawParams });
     return res.status(400).json({ success: false, error: 'MISSING_MOBILE' });
   }
 
   const jid = normalizeJid(mobile);
   if (!jid) {
-    addLog({ source, mobile, message: message || '', status: 'failed', error: 'INVALID_NUMBER' });
+    addLog({ source, mobile, message: message || '', status: 'failed', error: 'INVALID_NUMBER', raw_params: rawParams });
     return res.status(400).json({ success: false, error: 'INVALID_NUMBER', received: mobile });
   }
 
   // customer replied STOP earlier -> skip (BUSY still gets a 200 so billing is not blocked)
   const numKey = normalizeNumber(jid);
   if (isUnsubscribed(numKey)) {
-    addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED' });
+    addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED', raw_params: rawParams });
     return res.json({
       success: false,
       skipped: true,
@@ -1008,7 +1033,7 @@ app.all('/send', async (req, res) => {
   if (state === 'connected' && sock) {
     const check = await checkWhatsAppJid(jid);
     if (check.exists === false) {
-      addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: 'NOT_ON_WHATSAPP' });
+      addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: 'NOT_ON_WHATSAPP', raw_params: rawParams });
       return res.status(404).json({
         success: false,
         error: 'NOT_ON_WHATSAPP',
@@ -1023,7 +1048,7 @@ app.all('/send', async (req, res) => {
       try {
         img = await resolveImageBuffer({ url: imageUrl });
       } catch (e) {
-        addLog({ source, mobile: normalizeNumber(jid), message: message || '', status: 'failed', error: String(e.message || e) });
+        addLog({ source, mobile: normalizeNumber(jid), message: message || '', status: 'failed', error: String(e.message || e), raw_params: rawParams });
         return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
       }
     }
@@ -1032,7 +1057,7 @@ app.all('/send', async (req, res) => {
       await sock.sendMessage(target, imageContent(img, message));
       console.log('[SEND] ok -> ' + target);
       const number = normalizeNumber(target);
-      addLog({ source, mobile: number, message: message || '[photo]', status: 'sent' });
+      addLog({ source, mobile: number, message: message || '[photo]', status: 'sent', raw_params: rawParams });
       addChatMessage(number, 'out', { text: message || '[photo]', mediaKind: img ? 'image' : null, source });
       // v1.4.0: payment QR first, then the thank-you template follow the
       // bill in the background. BUSY gets its HTTP reply immediately, so a
@@ -1074,17 +1099,22 @@ app.all('/send', async (req, res) => {
         })().catch((e3) => console.error('[SEND] extras error: ' + (e3 && e3.message)));
         return;
       }
-      return res.json({ success: true, to: target, queued: false });
+      const reply = { success: true, to: target, queued: false };
+      if (source === 'busy' && !busyText && !imageUrl) {
+        reply.warning = 'NO_MESSAGE_TEXT_FROM_BUSY';
+        reply.note = 'Only the thank-you template was sent: the request carried no message text. In BUSY SMS Configuration add the message parameter to the gateway URL (e.g. &message=MSG using the placeholder names BUSY shows) and make sure the SMS body template is not empty.';
+      }
+      return res.json(reply);
     } catch (e) {
       console.error('[SEND] error -> ' + jid + ': ' + (e && e.message));
-      addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
+      addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e), raw_params: rawParams });
       return res.status(500).json({ success: false, error: 'SEND_FAILED', detail: String((e && e.message) || e) });
     }
   }
 
   // not connected -> queue and deliver automatically after login
   if (isUnsubscribed(numKey)) {
-    addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED' });
+    addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED', raw_params: rawParams });
     return res.json({ success: false, skipped: true, error: 'UNSUBSCRIBED', note: 'Customer replied STOP. Message not queued.' });
   }
   if (queue.length >= 200) queue.shift();
@@ -1095,16 +1125,21 @@ app.all('/send', async (req, res) => {
     payment: payment ? { buffer: payment.buffer, caption: payment.caption, amount: payment.amount } : null,
     extra: templateAfter,
   });
-  addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued' });
+  addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued', raw_params: rawParams });
   console.log('[QUEUE] message queued for ' + jid + ' (WhatsApp state: ' + state + ')');
-  return res.status(202).json({
+  const reply202 = {
     success: true,
     queued: true,
     to: jid,
     template_queued: Boolean(templateAfter),
     payment_queued: Boolean(payment),
     note: 'WhatsApp is not connected yet. The message will be delivered automatically after QR login.',
-  });
+  };
+  if (source === 'busy' && !busyText && !imageUrl) {
+    reply202.warning = 'NO_MESSAGE_TEXT_FROM_BUSY';
+    reply202.note += ' NOTE: the request carried no message text, so only the thank-you template was queued. Add the message parameter (e.g. &message=MSG) to the BUSY gateway URL.';
+  }
+  return res.status(202).json(reply202);
 });
 
 app.listen(PORT, () => {
