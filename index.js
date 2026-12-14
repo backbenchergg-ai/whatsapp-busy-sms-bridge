@@ -1,15 +1,20 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.3.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.4.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
  * This server forwards that message to the customer through
  * WhatsApp using a WhatsApp Web (QR) session (Baileys).
  *
- * v1.3.0: a BUSY request now delivers TWO stylish messages --
+ * v1.4.0: a BUSY request now delivers THREE stylish messages --
  *   1) BUSY's own bill-details text, wrapped in a stylish frame
  *      (date and amount are auto-bolded when detected)
- *   2) the MA MANASHA SAREE KUTHIR thank-you template right after
+ *   2) a UPI payment QR code with the bill amount pre-filled
+ *      (UPI ID: MSMAAMANASASAREEKUTHIR.eazypay@icici). The payment
+ *      description carries the customer name + invoice number when
+ *      BUSY includes them in the message text. The caption asks the
+ *      customer to clear the bill payment -- ignore if already paid.
+ *   3) the MA MANASHA SAREE KUTHIR thank-you template right after
  * Dashboard test messages keep their own text (single message).
  *
  * Dashboard features:
@@ -38,7 +43,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -47,11 +52,18 @@ const MEDIA_DIR = process.env.MEDIA_DIR || path.join(__dirname, 'media');
 const STORE_FILE = process.env.STORE_FILE || path.join(__dirname, 'store.json');
 const KEEP_ALIVE = String(process.env.KEEP_ALIVE || 'true').toLowerCase() !== 'false';
 const LOG_LEVEL = process.env.LOG_LEVEL || 'warn';
-// v1.3.0: BUSY requests send BUSY's own details text FIRST (in a stylish
-// frame), then the DEFAULT_MESSAGE template right after. Set
-// FORCE_DEFAULT_MESSAGE=false to send only BUSY's own text without the
-// template. (dashboard test messages always keep their own text)
+// v1.4.0: BUSY requests send BUSY's own details text FIRST (in a stylish
+// frame), then a UPI payment QR with the bill amount, then the
+// DEFAULT_MESSAGE template. Set FORCE_DEFAULT_MESSAGE=false to send only
+// BUSY's raw text (the payment QR still follows unless you also set
+// PAYMENT_QR_ENABLED=false). Dashboard test messages always keep their
+// own text and never get a payment QR.
 const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'true').toLowerCase() !== 'false';
+// v1.4.0: after every BUSY bill the customer also gets a UPI payment QR
+// with the bill amount pre-filled. Override via env vars if ever needed.
+const PAYMENT_UPI_ID = (process.env.PAYMENT_UPI_ID || 'MSMAAMANASASAREEKUTHIR.eazypay@icici').trim();
+const PAYMENT_PAYEE_NAME = (process.env.PAYMENT_PAYEE_NAME || 'MA MANASHA SAREE KUTHIR').trim();
+const PAYMENT_QR_ENABLED = String(process.env.PAYMENT_QR_ENABLED || 'true').toLowerCase() !== 'false';
 
 // exact MA MANASHA SAREE KUTHIR template is built into the code on purpose:
 // an old DEFAULT_MESSAGE env var on Render can no longer override it with stale text
@@ -85,6 +97,89 @@ function styleBusyDetails(raw) {
     '',
     line,
   ].join('\n');
+}
+
+// ---- v1.4.0: read bill details (amount / invoice no / customer name)
+// out of BUSY's own message text so the payment QR can be personalised.
+function parseBusyBill(raw) {
+  const text = String(raw || '');
+  const bill = { amount: null, invoice: null, name: null };
+  // amount: "Rs. 1890.00" / "RS 1890" / "INR 1,890.50" / rupee-symbol 1890
+  const amt = text.match(/(?:\b(?:rs|inr)\.?\s*|\u20B9\s*)([\d][\d,]*(?:\.\d{1,2})?)/i);
+  if (amt) bill.amount = amt[1].replace(/,/g, '');
+  // invoice/bill number: "Invoice No: 123", "Bill No. MSK/24-25/045", "#INV-7".
+  // the match must contain at least one digit so plain words never match
+  const inv =
+    text.match(/(?:invoice|bill)\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\/\-.]*\d[A-Za-z0-9\/\-.]*)/i) ||
+    text.match(/#\s*([A-Za-z0-9][A-Za-z0-9\/\-]*\d[A-Za-z0-9\/\-]*)/);
+  if (inv) bill.invoice = inv[1].trim();
+  // customer name: "Dear <Name>," (generic "Dear Customer" is ignored)
+  const nm = text.match(/\bDear\s+([^,\n]{2,60}),/i);
+  if (nm) {
+    const n = nm[1].trim().replace(/\s+/g, ' ');
+    if (n && !/^customer$/i.test(n)) bill.name = n;
+  }
+  return bill;
+}
+
+// v1.4.0: UPI deep-link. The `tn` note is what the shop sees as the
+// payment description: customer name + invoice number (or "Bill payment").
+function buildUpiUri(bill) {
+  const parts = [
+    'pa=' + encodeURIComponent(PAYMENT_UPI_ID),
+    'pn=' + encodeURIComponent(PAYMENT_PAYEE_NAME),
+    'cu=INR',
+  ];
+  if (bill.amount) parts.push('am=' + bill.amount);
+  const note = [bill.name, bill.invoice].filter(Boolean).join(' - ') || 'Bill payment';
+  parts.push('tn=' + encodeURIComponent(note.slice(0, 50)));
+  return 'upi://pay?' + parts.join('&');
+}
+
+// v1.4.0: stylish caption sent together with the payment QR image
+function buildPaymentCaption(bill) {
+  const line = '\u2501'.repeat(18);
+  const rows = ['\u{1F4B3} *PLEASE CLEAR YOUR BILL PAYMENT* \u{1F4B3}', ''];
+  if (bill.invoice) rows.push('\u{1F9FE} Invoice: *' + bill.invoice + '*');
+  if (bill.amount) rows.push('\u{1F4B0} Amount: *Rs. ' + bill.amount + '*');
+  if (bill.invoice || bill.amount) rows.push('');
+  rows.push(
+    '\u{1F4F1} Scan this QR with any UPI app',
+    '(GPay \u2022 PhonePe \u2022 Paytm \u2022 BHIM)',
+    '',
+    '\u2705 _If you have already paid, please ignore this message._',
+    '',
+    line,
+    '\u{1F3EA} *MA MANASHA SAREE KUTHIR*'
+  );
+  return rows.join('\n');
+}
+
+// v1.4.0: build the UPI payment QR (PNG buffer) for a BUSY bill text.
+// Returns null when the payment QR is disabled or generation fails.
+async function buildPaymentQr(busyText) {
+  if (!PAYMENT_QR_ENABLED || !PAYMENT_UPI_ID) return null;
+  const bill = parseBusyBill(busyText);
+  const uri = buildUpiUri(bill);
+  try {
+    const buffer = await QRCode.toBuffer(uri, {
+      type: 'png',
+      width: 1024,
+      margin: 3,
+      errorCorrectionLevel: 'M',
+    });
+    return {
+      buffer,
+      caption: buildPaymentCaption(bill),
+      uri,
+      amount: bill.amount,
+      invoice: bill.invoice,
+      name: bill.name,
+    };
+  } catch (e) {
+    console.error('[PAYMENT] QR generation failed: ' + (e && e.message));
+    return null;
+  }
 }
 
 // ---- STOP / START unsubscribe keywords (customer reply text) ----
@@ -558,7 +653,19 @@ async function flushQueue() {
       console.log('[SEND] ok -> ' + target);
       addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'sent' });
       addChatMessage(normalizeNumber(target), 'out', { text: item.message || '[photo]', mediaKind: img ? 'image' : null, source: 'busy' });
-      // v1.3.0: deliver the default template right after BUSY's details
+      // v1.4.0: deliver the payment QR first, then the default template
+      if (item.payment) {
+        await new Promise((r) => setTimeout(r, 800));
+        try {
+          await sock.sendMessage(target, { image: item.payment.buffer, caption: item.payment.caption, mimetype: 'image/png' });
+          console.log('[SEND] payment QR ok -> ' + target);
+          addLog({ source: 'payment', mobile: normalizeNumber(target), message: '[UPI QR ' + (item.payment.amount ? 'Rs. ' + item.payment.amount : 'open amount') + ' -> ' + PAYMENT_UPI_ID + ']', status: 'sent' });
+          addChatMessage(normalizeNumber(target), 'out', { text: item.payment.caption, mediaKind: 'image', source: 'payment' });
+        } catch (e2) {
+          console.error('[SEND] payment QR failed -> ' + target + ': ' + (e2 && e2.message));
+          addLog({ source: 'payment', mobile: normalizeNumber(target), message: '[UPI payment QR]', status: 'failed', error: String((e2 && e2.message) || e2) });
+        }
+      }
       if (item.extra) {
         await new Promise((r) => setTimeout(r, 800));
         try {
@@ -596,6 +703,8 @@ app.get('/status', (req, res) =>
     queued: queue.length,
     country_code: COUNTRY_CODE,
     version: VERSION,
+    payment_qr: PAYMENT_QR_ENABLED,
+    payment_upi_id: PAYMENT_UPI_ID,
     customers: Object.keys(store.contacts).length,
     unsubscribed: unsubCount(),
     unread: totalUnread(),
@@ -871,12 +980,15 @@ app.all('/send', async (req, res) => {
     });
   }
 
-  // v1.3.0: a BUSY request delivers TWO messages --
+  // v1.4.0: a BUSY request delivers THREE messages --
   //   1) BUSY's own bill-details text, wrapped in a stylish frame
-  //   2) the MA MANASHA SAREE KUTHIR thank-you template right after
-  // (dashboard test messages keep their own text and get no template)
+  //   2) a UPI payment QR (bill amount pre-filled) with a
+  //      "please clear bill payment" caption (ignore if already paid)
+  //   3) the MA MANASHA SAREE KUTHIR thank-you template right after
+  // (dashboard test messages keep their own text and get nothing extra)
   const busyText = message;
   let templateAfter = null;
+  let payment = null;
   if (!message && !imageUrl) message = DEFAULT_MESSAGE;
   if (FORCE_DEFAULT_MESSAGE && source === 'busy') {
     if (busyText) {
@@ -885,6 +997,11 @@ app.all('/send', async (req, res) => {
     } else if (imageUrl) {
       templateAfter = DEFAULT_MESSAGE; // photo-only request: template follows the photo
     }
+  }
+  // the payment QR follows every BUSY bill that carries text (independent
+  // of FORCE_DEFAULT_MESSAGE; turn off with PAYMENT_QR_ENABLED=false)
+  if (source === 'busy' && busyText) {
+    payment = await buildPaymentQr(busyText);
   }
 
   // connected -> send now
@@ -917,22 +1034,47 @@ app.all('/send', async (req, res) => {
       const number = normalizeNumber(target);
       addLog({ source, mobile: number, message: message || '[photo]', status: 'sent' });
       addChatMessage(number, 'out', { text: message || '[photo]', mediaKind: img ? 'image' : null, source });
-      // v1.3.0: send the default template right after BUSY's own details
-      let templateSent = false;
-      if (templateAfter) {
-        await new Promise((r) => setTimeout(r, 800));
-        try {
-          await sock.sendMessage(target, { text: templateAfter });
-          templateSent = true;
-          console.log('[SEND] template ok -> ' + target);
-          addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'sent' });
-          addChatMessage(number, 'out', { text: templateAfter, source: 'template' });
-        } catch (e2) {
-          console.error('[SEND] template failed -> ' + target + ': ' + (e2 && e2.message));
-          addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
-        }
+      // v1.4.0: payment QR first, then the thank-you template follow the
+      // bill in the background. BUSY gets its HTTP reply immediately, so a
+      // short BUSY timeout can never cause duplicate sends. Every extra
+      // message is logged (source: payment / template) for the dashboard.
+      const extras = [];
+      if (payment) extras.push('payment');
+      if (templateAfter) extras.push('template');
+      if (extras.length) {
+        res.json({
+          success: true,
+          to: target,
+          queued: false,
+          following: extras,
+          amount: payment ? payment.amount : null,
+          invoice: payment ? payment.invoice : null,
+          upi: payment ? payment.uri : null,
+        });
+        (async () => {
+          for (const kind of extras) {
+            await new Promise((r) => setTimeout(r, 800));
+            try {
+              if (kind === 'payment') {
+                await sock.sendMessage(target, { image: payment.buffer, caption: payment.caption, mimetype: 'image/png' });
+                console.log('[SEND] payment QR ok -> ' + target);
+                addLog({ source: 'payment', mobile: number, message: '[UPI QR ' + (payment.amount ? 'Rs. ' + payment.amount : 'open amount') + ' -> ' + PAYMENT_UPI_ID + ']', status: 'sent' });
+                addChatMessage(number, 'out', { text: payment.caption, mediaKind: 'image', source: 'payment' });
+              } else {
+                await sock.sendMessage(target, { text: templateAfter });
+                console.log('[SEND] template ok -> ' + target);
+                addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'sent' });
+                addChatMessage(number, 'out', { text: templateAfter, source: 'template' });
+              }
+            } catch (e2) {
+              console.error('[SEND] ' + kind + ' failed -> ' + target + ': ' + (e2 && e2.message));
+              addLog({ source: kind, mobile: number, message: kind === 'payment' ? '[UPI payment QR]' : '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
+            }
+          }
+        })().catch((e3) => console.error('[SEND] extras error: ' + (e3 && e3.message)));
+        return;
       }
-      return res.json({ success: true, to: target, queued: false, template_sent: templateSent });
+      return res.json({ success: true, to: target, queued: false });
     } catch (e) {
       console.error('[SEND] error -> ' + jid + ': ' + (e && e.message));
       addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
@@ -946,7 +1088,13 @@ app.all('/send', async (req, res) => {
     return res.json({ success: false, skipped: true, error: 'UNSUBSCRIBED', note: 'Customer replied STOP. Message not queued.' });
   }
   if (queue.length >= 200) queue.shift();
-  queue.push({ mobile, message: message || DEFAULT_MESSAGE, image: imageUrl || null, extra: templateAfter });
+  queue.push({
+    mobile,
+    message: message || DEFAULT_MESSAGE,
+    image: imageUrl || null,
+    payment: payment ? { buffer: payment.buffer, caption: payment.caption, amount: payment.amount } : null,
+    extra: templateAfter,
+  });
   addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued' });
   console.log('[QUEUE] message queued for ' + jid + ' (WhatsApp state: ' + state + ')');
   return res.status(202).json({
@@ -954,6 +1102,7 @@ app.all('/send', async (req, res) => {
     queued: true,
     to: jid,
     template_queued: Boolean(templateAfter),
+    payment_queued: Boolean(payment),
     note: 'WhatsApp is not connected yet. The message will be delivered automatically after QR login.',
   });
 });
