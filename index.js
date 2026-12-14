@@ -54,7 +54,7 @@ const DEFAULT_MESSAGE = [
       '\u2728 *Thank You for Shopping!* \u2728',
       '_Your happiness is our priority_ \u{1F496}',
       '',
-      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
+      '\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501',
       '\u{1F4E2} *JOIN OUR COMMUNITY*',
       '\u{1F449} Daily Updates \u2022 New Arrivals \u2022 Offers',
       '\u{1F517} https://chat.whatsapp.com/BSeCjchtIrn5KcDy7JszhQ?s=cl&p=a&iam=2',
