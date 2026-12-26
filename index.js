@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.4.2)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.7.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -32,6 +32,20 @@
  *   'Sales Invoice' for Rs. 1.00. Regards, MMSK" + files.busy.in PDF link):
  *   a clean structured bill card (customer / date / bill no / amount /
  *   invoice PDF link / regards) instead of the raw-text frame.
+ * v1.5.0: customer manager on the dashboard (Customers tab) -- view, search,
+ *   rename (edit), delete, CSV download of the whole list.
+ * v1.6.0: full backup & restore as a FILE. GET /customers/backup downloads
+ *   one JSON file containing every customer + their chat history + the STOP
+ *   list. POST /customers/restore uploads it back (MERGE-only: never deletes
+ *   anyone, chat messages de-duplicated). store.json now also persists logs,
+ *   contacts, chats and STOP entries across process restarts.
+ * v1.7.0: broadcast customer list as an editable CSV (download from the
+ *   Broadcast tab, edit in Excel, upload back to merge). Incoming customer
+ *   messages are now marked as read on WhatsApp (blue double tick) via
+ *   sock.readMessages, so replies from a real phone no longer stay unread.
+ *   Dashboard: dark / light / system theme + smooth animations. ONE shared
+ *   normalizeNumber keeps "lid:" chats in a single thread (dashboard replies
+ *   to LID customers record under the same contact, not a ghost number).
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -59,7 +73,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.4.2';
+const VERSION = '1.7.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -495,12 +509,16 @@ function normalizeJid(raw) {
   return null;
 }
 
+// v1.7.0: ONE shared contact-key builder for the whole server (import,
+// broadcast, /reply, /send, inbox). LID-addressed chats MUST keep their
+// "lid:" prefix -- they are NOT phone numbers -- or a dashboard reply and a
+// BUSY bill would be recorded under a separate ghost thread.
 function normalizeNumber(raw) {
   if (!raw) return null;
-  const s = String(raw);
-  // keep LID-addressed chats separate (they are NOT phone numbers)
+  const s = String(raw).trim();
+  if (s.startsWith('lid:')) return s;
   if (s.includes('@lid')) return 'lid:' + s.split('@')[0];
-  const jid = normalizeJid(raw);
+  const jid = normalizeJid(s);
   return jid ? jid.split('@')[0] : null;
 }
 
@@ -899,6 +917,279 @@ app.post('/chats/read', requireKey, (req, res) => {
     persistStore();
   }
   res.json({ success: true });
+});
+
+// ---- customer management (v1.5.0): rename / delete / CSV export ----
+app.post('/customers/rename', requireKey, (req, res) => {
+  const number = String((req.body && req.body.number) || '').trim();
+  const name = String((req.body && req.body.name) || '').trim().slice(0, 60);
+  if (!number || !store.contacts[number]) {
+    return res.status(404).json({ success: false, error: 'CUSTOMER_NOT_FOUND' });
+  }
+  store.contacts[number].name = name; // empty string clears the saved name
+  persistStore();
+  addLog({ source: 'dashboard', mobile: number, message: name ? '[renamed to: ' + name + ']' : '[name cleared]', status: 'renamed' });
+  res.json({ success: true, number, name });
+});
+
+app.post('/customers/delete', requireKey, (req, res) => {
+  const number = String((req.body && req.body.number) || '').trim();
+  if (!number || !store.contacts[number]) {
+    return res.status(404).json({ success: false, error: 'CUSTOMER_NOT_FOUND' });
+  }
+  delete store.contacts[number];
+  if (store.chats[number]) delete store.chats[number];
+  if (store.unsub[number]) delete store.unsub[number];
+  persistStore();
+  addLog({ source: 'dashboard', mobile: number, message: '[customer deleted]', status: 'deleted' });
+  res.json({ success: true, number });
+});
+
+app.get('/customers/export', requireKey, (req, res) => {
+  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const rows = [['Number', 'Name', 'Source', 'Unsubscribed', 'Unread', 'LastText', 'LastTime']];
+  Object.keys(store.contacts).forEach((n) => {
+    const c = store.contacts[n];
+    rows.push([
+      n,
+      c.name || '',
+      c.source || '',
+      isUnsubscribed(n) ? 'true' : 'false',
+      c.unread || 0,
+      c.lastText || '',
+      c.lastTime || '',
+    ]);
+  });
+  const csv = '\uFEFF' + rows.map((r) => r.map(q).join(',')).join('\r\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="MMSK_customers.csv"');
+  res.send(csv);
+});
+
+// ---- v1.6.0: full backup file (customers + chat history + STOP list) ----
+// Download on the dashboard (Customers tab) before a Render redeploy; the
+// same file can be uploaded back via /customers/restore.
+app.get('/customers/backup', requireKey, (req, res) => {
+  const payload = {
+    app: 'whatsapp-busy-sms-bridge',
+    version: VERSION,
+    exportedAt: nowIso(),
+    contacts: store.contacts,
+    chats: store.chats,
+    unsub: store.unsub,
+  };
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="MMSK_backup_' + stamp + '.json"');
+  res.send(JSON.stringify(payload));
+});
+
+// ---- v1.6.0: restore from a backup file (uploaded from the dashboard) ----
+// MERGE semantics: existing customers are never deleted. Backup data fills
+// gaps; chat messages are de-duplicated by dir|time|text.
+app.post('/customers/restore', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  // v1.7.0: accepts BOTH file shapes --
+  //   1) /customers/backup shape: { contacts: {num:{...}}, chats: {num:[...]}, unsub: {} }
+  //   2) /chats export shape:     { contacts: [ {number, name, ...} ], messages: {num:[...]} }
+  let rawContacts = body.contacts;
+  if (Array.isArray(rawContacts)) {
+    const byNum = {};
+    rawContacts.forEach((c) => { if (c && c.number) byNum[String(c.number)] = c; });
+    rawContacts = byNum;
+  }
+  const contacts = rawContacts && typeof rawContacts === 'object' ? rawContacts : null;
+  if (!contacts) {
+    return res.status(400).json({ success: false, error: 'INVALID_BACKUP', detail: '"contacts" section missing - ei file ta MMSK backup file na' });
+  }
+  const validKey = (n) => /^[0-9]+$/.test(String(n)) || String(n).startsWith('lid:');
+  const chats =
+    (body.chats && typeof body.chats === 'object' ? body.chats : null) ||
+    (body.messages && typeof body.messages === 'object' ? body.messages : null) ||
+    {};
+  const unsub = body.unsub && typeof body.unsub === 'object' ? body.unsub : {};
+
+  let contactsAdded = 0, contactsUpdated = 0;
+  Object.keys(contacts).forEach((n) => {
+    const b = contacts[n];
+    if (!validKey(n) || !b || typeof b !== 'object') return;
+    const cur = store.contacts[n];
+    if (!cur) {
+      store.contacts[n] = {
+        name: String(b.name || ''),
+        source: String(b.source || ''),
+        lastText: String(b.lastText || ''),
+        lastTime: String(b.lastTime || ''),
+        lastDir: String(b.lastDir || ''),
+        unread: Number(b.unread) || 0,
+      };
+      contactsAdded++;
+    } else {
+      if (b.name && !cur.name) cur.name = String(b.name);
+      if (!cur.source && b.source) cur.source = String(b.source);
+      // the newer conversation tip wins
+      if (String(b.lastTime || '') > String(cur.lastTime || '')) {
+        cur.lastText = String(b.lastText || '');
+        cur.lastTime = String(b.lastTime || '');
+        cur.lastDir = String(b.lastDir || '');
+      }
+      // unread never decreases during a restore
+      if ((Number(b.unread) || 0) > (cur.unread || 0)) cur.unread = Number(b.unread);
+      contactsUpdated++;
+    }
+    // /chats exports carry the STOP flag on the contact itself
+    if (b.unsubscribed && !store.unsub[n]) {
+      store.unsub[n] = { time: String(b.lastTime || nowIso()), source: 'restore' };
+    }
+  });
+
+  let chatsRestored = 0, chatsMerged = 0, messagesAdded = 0;
+  Object.keys(chats).forEach((n) => {
+    const arr = chats[n];
+    if (!validKey(n) || !Array.isArray(arr) || !arr.length) return;
+    if (!store.contacts[n]) return; // only restore chats for known customers
+    if (!store.chats[n]) store.chats[n] = [];
+    const before = store.chats[n].length;
+    const seen = new Set(store.chats[n].map((m) => (m.dir || '') + '|' + (m.time || '') + '|' + (m.text || '')));
+    arr.forEach((m) => {
+      if (!m || typeof m !== 'object') return;
+      const k = (m.dir || '') + '|' + (m.time || '') + '|' + (m.text || '');
+      if (seen.has(k)) return;
+      seen.add(k);
+      store.chats[n].push({
+        dir: m.dir === 'out' ? 'out' : 'in',
+        text: String(m.text || ''),
+        media: m.media || null,
+        mediaKind: m.mediaKind || null,
+        time: String(m.time || ''),
+      });
+      messagesAdded++;
+    });
+    if (before === 0 && store.chats[n].length) chatsRestored++;
+    else if (store.chats[n].length > before) chatsMerged++;
+    if (store.chats[n].length > MAX_CHAT_ITEMS) store.chats[n] = store.chats[n].slice(-MAX_CHAT_ITEMS);
+  });
+
+  let unsubAdded = 0;
+  Object.keys(unsub).forEach((n) => {
+    if (validKey(n) && !store.unsub[n]) {
+      store.unsub[n] = unsub[n] && typeof unsub[n] === 'object' ? unsub[n] : { time: nowIso(), source: 'restore' };
+      unsubAdded++;
+    }
+  });
+
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[backup restored: +' + contactsAdded + ' new, ~' + contactsUpdated + ' updated]', status: 'restored' });
+  res.json({
+    success: true,
+    contactsAdded,
+    contactsUpdated,
+    chatsRestored,
+    chatsMerged,
+    messagesAdded,
+    unsubscribedAdded: unsubAdded,
+    totalCustomers: Object.keys(store.contacts).length,
+  });
+});
+
+// ---- v1.7.0: broadcast customer list download + CSV import/restore ----
+// Parse a CSV string into rows of fields (handles quotes, BOM, CRLF).
+function parseCsvRows(text) {
+  const s = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [], field = '', inQ = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') { field += '"'; i++; } else inQ = false;
+      } else field += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.length > 1 || row[0].trim() !== '') rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  row.push(field);
+  if (row.length > 1 || row[0].trim() !== '') rows.push(row);
+  return rows;
+}
+
+// (normalizeNumber lives above, shared by every route)
+
+// Editable broadcast list: Number, Name, Status (Active / STOP). Users can
+// edit it in Excel and upload it back via /customers/import.
+app.get('/broadcast/list', requireKey, (req, res) => {
+  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const rows = [['Number', 'Name', 'Status']];
+  Object.keys(store.contacts).forEach((n) => {
+    rows.push([n, store.contacts[n].name || '', store.unsub[n] ? 'STOP' : 'Active']);
+  });
+  const csv = '\uFEFF' + rows.map((r) => r.map(q).join(',')).join('\r\n');
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="MMSK_broadcast_customers_' + stamp + '.csv"');
+  res.send(csv);
+});
+
+// Import/restore customers from a CSV file (uploaded from the Broadcast tab).
+// MERGE-only: existing customers are never deleted, and STOP entries are
+// never removed by an upload (unsubscribe history is protected). A Status /
+// Unsubscribed column marked STOP/true adds the number to the STOP list.
+app.post('/customers/import', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const csvText = String(body.csv || '');
+  if (!csvText.trim()) {
+    return res.status(400).json({ success: false, error: 'EMPTY_FILE', detail: 'File khaali mone hocche' });
+  }
+  const rows = parseCsvRows(csvText);
+  if (!rows.length) {
+    return res.status(400).json({ success: false, error: 'EMPTY_FILE' });
+  }
+
+  // header detection: our exports use Number,Name[,Status|Unsubscribed,...]
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  let numCol = head.indexOf('number');
+  let nameCol = head.indexOf('name');
+  let statusCol = head.indexOf('status');
+  const unsubCol = head.indexOf('unsubscribed');
+  if (statusCol < 0 && unsubCol >= 0) statusCol = unsubCol;
+  let start = 0;
+  if (numCol >= 0 || /\D/.test(rows[0][0] || '')) {
+    start = 1; // header row present
+    if (numCol < 0) numCol = 0;
+    if (nameCol < 0 && rows[0].length > 1) nameCol = 1;
+  } else if (rows[0].length > 1) {
+    nameCol = 1; // headerless: Number,Name
+  }
+
+  let added = 0, updated = 0, invalid = 0, stopMarked = 0;
+  for (let r = start; r < rows.length; r++) {
+    const cells = rows[r];
+    if (!cells.length || !cells.join('').trim()) continue;
+    const num = normalizeNumber(numCol >= 0 ? cells[numCol] : cells[0]);
+    if (!num) { invalid++; continue; }
+    const name = nameCol >= 0 && cells[nameCol] ? String(cells[nameCol]).trim().slice(0, 60) : '';
+    const stopVal = statusCol >= 0 && cells[statusCol] ? String(cells[statusCol]).trim().toLowerCase() : '';
+    const isStop = /stop|true|unsub|yes|1/.test(stopVal);
+    if (!store.contacts[num]) {
+      store.contacts[num] = { name, source: 'import', lastText: '', lastTime: '', lastDir: '', unread: 0 };
+      added++;
+    } else {
+      if (name && !store.contacts[num].name) store.contacts[num].name = name;
+      updated++;
+    }
+    if (isStop && !store.unsub[num]) {
+      store.unsub[num] = { time: nowIso(), source: 'import' };
+      stopMarked++;
+    }
+  }
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[customer file imported: +' + added + ' new, ~' + updated + ' existing]', status: 'imported' });
+  res.json({ success: true, added, updated, invalid, stopMarked, totalCustomers: Object.keys(store.contacts).length });
 });
 
 // ---- reply to one customer from the dashboard ----
