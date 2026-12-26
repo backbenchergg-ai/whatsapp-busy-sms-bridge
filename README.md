@@ -1,6 +1,6 @@
 # WhatsApp ⇄ BUSY SMS Bridge
 
-Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled.
+Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website.
 
 BUSY thinks it is calling a normal SMS gateway. This app receives that HTTP request and delivers the message over WhatsApp through a WhatsApp Web (QR) login running on Render.
 
@@ -26,6 +26,16 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)
 - **MOB** and **MSG** are BUSY's own placeholders — BUSY replaces them with the customer number and the message text.
 - **No `source` parameter is needed** (v1.4.0) — every `/send` request that is not a dashboard test is automatically treated as a BUSY bill.
 - If an old `DEFAULT_MESSAGE` env var exists on Render, **delete** it — since v1.2.2 the template lives in the code, env vars are no longer used.
+
+## What's new in v1.7.0 (dashboard upgrade)
+
+- ☑️ **Auto read-marking** — replies from a real phone are marked as read (blue ticks) automatically, so the WhatsApp app on the shop phone and the dashboard chat always agree.
+- 💬 **Reply drafts auto-save** per customer — switch between chats without losing your half-typed reply.
+- 🌗 **Dark / Light / System theme** — one button on the header; System mode follows your phone automatically. Saved in the browser.
+- ✨ **Smooth dashboard animations** — fade-in cards, chat bubbles, pulsing QR and status dots. Automatic reduced-motion fallback (renders instantly with animations off).
+- 👥 **Full customer management** (Customers tab): view, search, **rename**, **delete** and **CSV download** of the customer list.
+- 💾 **One-click backup & restore inside the website** (Customers tab): the **💾 Backup download** button saves one JSON file with **all customers + full chat history + STOP list**; the **♻️ Restore from file** button uploads it after a redeploy and **merges** everything back (no customer is deleted, messages are not duplicated).
+- 📢 **Broadcast list as editable CSV** (Broadcast tab): download the customer list, edit it in Excel, then **♻️ Restore from file** imports it back with a merge. Numbers marked **STOP** in the CSV stay excluded from broadcast.
 
 ## The three messages per bill (v1.4.0)
 
@@ -91,13 +101,18 @@ _Your happiness is our priority_ 💖
 - Queues messages and delivers them automatically once WhatsApp connects
 - **BUSY activity log** — see on the dashboard whether BUSY requests are arriving (time, number, message, sent/queued/failed)
 - **Customer replies** — incoming WhatsApp messages appear in the dashboard "Replies" tab; reply with text or photo directly from the dashboard
+- **Auto read-marking + draft auto-save** in the chat (v1.7.0)
+- **Customer management** — rename, delete, CSV export on the Customers tab (v1.7.0)
+- **Backup & restore file** — customers + chat history + STOP list in one JSON, download/upload inside the website (v1.7.0)
+- **Broadcast list CSV** — editable download and import/restore on the Broadcast tab (v1.7.0)
 - **Broadcast** — send a message (text + photo) to ALL customers in one click, with live progress
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
+- **Dark / Light / System theme + animations** (v1.7.0)
 - Self-ping keep-alive to reduce Render free-tier sleep
 - Stylish flow fixed in the code: bill details first, payment QR second, thank-you template last. `FORCE_DEFAULT_MESSAGE` is **on by default** (set `false` to skip the bill-details frame + template; the payment QR stays on unless you also set `PAYMENT_QR_ENABLED=false`). Dashboard test messages keep their own text and never get a payment QR.
 
-> Logs, chats and the customer list are kept in memory + `store.json` inside the container. Render **redeploys** wipe them (the customer list rebuilds automatically from new bills and replies).
+> Logs, chats and the customer list are kept in memory + `store.json` inside the container. Render **redeploys** wipe them — use the Customers tab **💾 Backup download** button before a deploy and **♻️ Restore from file** afterwards to bring everything back (v1.7.0).
 
 ## Deploy on Render (free)
 
@@ -191,14 +206,21 @@ Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact para
 
 | Path | Purpose |
 |---|---|
-| `/` | Dashboard: QR login, BUSY logs, customer replies, broadcast |
+| `/` | Dashboard: QR login, BUSY logs, customer replies, broadcast, customer management, backup/restore |
 | `/send?mobile=..&message=..` | Gateway endpoint for BUSY (GET/POST). Optional `&image=URL` sends a photo with the message as caption |
 | `/logs` | Recent BUSY/manual send activity (JSON) |
 | `/chats` | Customer contacts + last 100 messages per chat (JSON) |
 | `/chats/read` | POST `{number}` — mark that chat as read |
 | `/reply` | POST `{mobile, message, imageBase64?, imageUrl?}` — reply to one customer from the dashboard |
-| `/broadcast` | POST `{message, imageUrl?, imageBase64?, numbers?}` — send to ALL customers (background job). STOP-koro customers are skipped automatically |
+| `/broadcast` | POST `{message, imageUrl?, imageBase64?, numbers?}` — send to ALL customers (background job). STOP-kora customers are skipped automatically |
 | `/broadcast/status` | Broadcast progress + customer / unsubscribed counters |
+| `/broadcast/list` | Broadcast customer list as CSV download (STOP column included) — edit in Excel and import back (v1.7.0) |
+| `/customers/export` | Customer list as CSV download (v1.7.0) |
+| `/customers/rename` | POST `{number, name}` — rename a customer (v1.7.0) |
+| `/customers/delete` | POST `{number}` — delete a customer (v1.7.0) |
+| `/customers/backup` | One-click full backup: customers + chat history + STOP list as JSON download (v1.7.0) |
+| `/customers/restore` | POST a backup JSON / CSV file — merge-restores everything after a redeploy (v1.7.0) |
+| `/customers/import` | POST a CSV file — import/merge the customer + broadcast list (v1.7.0) |
 | `/unsub` | List of unsubscribed customers (JSON) |
 | `/unsub/remove` | POST `{number}` — manually resubscribe a customer |
 | `/check?mobile=..` | Check whether a number is registered on WhatsApp |
@@ -213,6 +235,7 @@ Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact para
 - The customer's number must have WhatsApp installed.
 - UPI QR opens the customer's UPI app (GPay/PhonePe/Paytm) with shop, amount and note pre-filled — the customer still confirms the payment with their PIN. Money always goes to your ICICI eazypay account.
 - Never share or commit the `auth/` folder — it contains your WhatsApp session.
+- **Back up before deploys (v1.7.0):** open the Customers tab → **💾 Backup download** → keep the JSON file safe. After the deploy, **♻️ Restore from file** brings back all customers, chat history and the STOP list.
 
 ## Run locally
 
@@ -236,3 +259,4 @@ node index.js
 7. Dashboard-এর **BUSY Logs** ট্যাবে BUSY থেকে ডেটা আসছে কিনা দেখা যায় (source: `busy` → `payment` → `template`), **Replies** ট্যাবে কাস্টমারের রিপ্লাই দেখা ও উত্তর দেওয়া যায়, আর **Broadcast** ট্যাব দিয়ে সব কাস্টমারকে একসাথে মেসেজ/ছবি পাঠানো যায়।
 8. কাস্টমার **STOP** রিপ্লাই দিলে সে auto-unsubscribe হবে (BUSY মেসেজ ও broadcast তার কাছে আর যাবে না), **START** রিপ্লাই দিলে আবার subscribe হবে। Broadcast ট্যাবে unsubscribed লিস্ট ও Resubscribe বাটন আছে।
 9. শুধু "Thank You" টেমপ্লেট গেলে (বিল ডিটেইলস/QR না গেলে) বুঝতে হবে BUSY থেকে message টেক্সট আসছে না — BUSY-র SMS Configuration-এ Gateway URL-এ `&message=MSG` (আপনার BUSY যে placeholder দেখায়) আছে কিনা আর SMS body খালি কিনা চেক করুন। Dashboard Logs-এ এখন `raw_params` দেখায় BUSY আসলে কী কী প্যারামিটার পাঠাচ্ছে।
+10. **v1.7.0 Dashboard:** হেডারে থিম বাটন (Dark → Light → System), রিপ্লাই এখন অটো রিড (নীল টিক), চ্যাটে লেখা ড্রাফট অটো-সেভ হয়। **Customers** ট্যাবে কাস্টমার খোঁজা, rename, delete ও CSV ডাউনলোড; **💾 Backup download** দিয়ে সব কাস্টমার + পুরো চ্যাট হিস্ট্রি + STOP লিস্ট এক ফাইলে সেভ; deploy-র পরে **♻️ Restore from file** দিয়ে সেই ফাইল আপলোড করলে সব ফেরত আসে (merge, কেউ delete হয় না)। **Broadcast** ট্যাবে কাস্টমার লিস্ট CSV ডাউনলোড করে Excel-এ এডিট করে আবার ইমপোর্ট করা যায়।
