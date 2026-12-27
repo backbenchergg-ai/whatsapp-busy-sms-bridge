@@ -22,7 +22,11 @@ services:
       - key: SHOP_ADDRESS
         value: "Santipur Gobindapur Sonitala nearby Samiti ghorer samne"
       - key: AUTO_REPLY_ENABLED
-        value: "true"        # menu-first incoming replies; exact options return details
+        value: "true"        # initial default; Dashboard ON/OFF choice persists at runtime
+      - key: VIDEO_CALL_TIME_SLOTS
+        value: "Today 10:00 AM,Today 6:00 PM,Tomorrow 11:00 AM"
+      - key: VIDEO_CALL_SESSION_TIMEOUT_MS
+        value: "600000"      # video confirmation/slot inactivity timeout
       - key: AUTO_REPLY_SESSION_TIMEOUT_MS
         value: "120000"      # two-minute per-customer menu session
       - key: REPLY_COMPOSER_TTL_MS

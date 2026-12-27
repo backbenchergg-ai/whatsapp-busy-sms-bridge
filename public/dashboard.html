@@ -131,6 +131,9 @@
   .form-result.error { color:#f15c6d; }
   .form-result.success { color:#25d366; }
   .auto-reply-status { margin-top:12px; padding:10px 12px; border:1px solid var(--input-border); border-radius:10px; background:var(--stat-bg); color:var(--muted); font-size:12px; }
+  .auto-reply-toggle { display:flex; align-items:center; gap:9px; margin-top:12px; color:var(--text); font-size:13px; font-weight:600; cursor:pointer; }
+  .auto-reply-toggle input { width:auto; margin:0; accent-color:#00a884; }
+  .auto-reply-toggle input:disabled { opacity:.55; }
   .editor-list { display:grid; gap:9px; margin-top:12px; }
   .editor-item { padding:12px; border:1px solid var(--input-border); border-radius:12px; background:var(--stat-bg); }
   .editor-item-head { display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
@@ -432,6 +435,12 @@
         <button class="sec" onclick="refreshAutoReply()">&#10227; Refresh</button>
       </div>
       <div class="auto-reply-status" id="autoReplyStatus">Loading auto-reply settings&hellip;</div>
+      <label class="auto-reply-toggle" for="autoReplyEnabledToggle">
+        <input type="checkbox" id="autoReplyEnabledToggle" onchange="toggleAutoReply(this.checked)">
+        <span>Auto Reply enabled</span>
+      </label>
+      <p class="muted">Turn off all general auto-replies, including video-call requests. Manual Dashboard replies and BUSY bill messages are not affected. This choice is saved.</p>
+      <div class="form-result" id="autoReplyToggleResult"></div>
     </div>
     <div class="card">
       <h2>Menu settings</h2>
@@ -623,6 +632,7 @@ var labels = {
 };
 var activeTab = 'status';
 var selectedChat = null;   // contact key (number or lid:xxx)
+var autoSelectedChat = false; // automatic latest-chat selection; drafts win on tab reopen
 var chatData = null;       // last /chats payload
 var bimg64 = null;         // broadcast photo base64
 var bpdf64 = null;         // broadcast PDF base64
@@ -682,7 +692,19 @@ function showTab(t) {
     document.getElementById('pane-' + x).classList.toggle('hidden', x !== t);
   });
   if (t === 'logs') refreshLogs();
-  if (t === 'chats') { refreshTemplates(); refreshChats(true); }
+  if (t === 'chats') {
+    // Open the most recent chat as soon as the tab is shown, including when
+    // the first request is still loading. This keeps the menu/message visible.
+    if (chatData) {
+      // Reopening Replies shows the latest message even after another chat was
+      // previously selected. An active draft keeps the current chat instead.
+      selectLatestChatForVisibility(true);
+      renderChatList();
+      renderMessages(true);
+    }
+    refreshTemplates();
+    refreshChats(true);
+  }
   if (t === 'customers') refreshCustomers();
   if (t === 'templates') refreshTemplates();
   if (t === 'auto-reply') refreshAutoReply();
@@ -922,7 +944,7 @@ function applyReplyTemplate(id) {
 }
 
 /* ---------- Auto Reply Studio ---------- */
-var autoReplyData = { menuTitle:'', menuInstruction:'', menuMessage:'', options:[], templates:[] };
+var autoReplyData = { enabled:true, menuTitle:'', menuInstruction:'', menuMessage:'', options:[], templates:[] };
 
 function autoReplyMenuMessage(data) {
   if (!data) return '';
@@ -965,6 +987,15 @@ function autoReplyFormResult(id, message, error) {
   el.className = 'form-result' + (message ? (error ? ' error' : ' success') : '');
 }
 
+function updateAutoReplyStatus() {
+  var status = document.getElementById('autoReplyStatus');
+  if (!status) return;
+  var enabled = autoReplyData.enabled !== false;
+  status.textContent = (enabled ? 'Auto-reply is ON' : 'Auto-reply is OFF') + ' • ' + (autoReplyData.options || []).length + ' default options • ' + (autoReplyData.templates || []).length + ' custom options';
+  var toggle = document.getElementById('autoReplyEnabledToggle');
+  if (toggle) toggle.checked = enabled;
+}
+
 async function refreshAutoReply() {
   try {
     var r = await fetch('/auto-reply', { headers: withKey() });
@@ -974,11 +1005,33 @@ async function refreshAutoReply() {
     document.getElementById('autoMenuTitle').value = d.menuTitle || '';
     document.getElementById('autoMenuInstruction').value = d.menuInstruction || '';
     document.getElementById('autoMenuMessage').value = autoReplyMenuMessage(d);
-    document.getElementById('autoReplyStatus').textContent = (d.enabled ? 'Auto-reply is ON' : 'Auto-reply is OFF — set AUTO_REPLY_ENABLED=true') + ' • ' + (d.options || []).length + ' default options • ' + (d.templates || []).length + ' custom options';
+    updateAutoReplyStatus();
     renderAutoReplyLists();
     renderAutoReplyMenuPreview();
   } catch (e) {
     document.getElementById('autoReplyStatus').textContent = 'Could not load auto-reply settings: ' + (e.message || e);
+  }
+}
+
+async function toggleAutoReply(enabled) {
+  var next = enabled === true;
+  var toggle = document.getElementById('autoReplyEnabledToggle');
+  if (toggle) toggle.disabled = true;
+  try {
+    var r = await fetch('/auto-reply/toggle', {
+      method: 'POST', headers: Object.assign({ 'Content-Type':'application/json' }, withKey()),
+      body: JSON.stringify({ enabled:next }),
+    });
+    var d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    autoReplyData.enabled = d.enabled;
+    updateAutoReplyStatus();
+    autoReplyFormResult('autoReplyToggleResult', next ? 'Auto Reply turned ON and saved.' : 'Auto Reply turned OFF and saved.', false);
+  } catch (e) {
+    if (toggle) toggle.checked = autoReplyData.enabled !== false;
+    autoReplyFormResult('autoReplyToggleResult', 'Could not save Auto Reply setting: ' + (e.message || e), true);
+  } finally {
+    if (toggle) toggle.disabled = false;
   }
 }
 
@@ -1235,6 +1288,9 @@ function sendReplyActivity(number, active) {
 
 function beginReplyComposing() {
   if (!selectedChat) return;
+  // Once the user starts a reply, do not switch chats automatically when a
+  // newer message arrives from another customer.
+  autoSelectedChat = false;
   if (replyActivityChat !== selectedChat || !replyActivityActive) sendReplyActivity(selectedChat, true);
   else updateReplyComposerStatus(true);
 }
@@ -1298,12 +1354,43 @@ function markRead(number) {
   }).catch(function () {});
 }
 
+function hasReplyDraft() {
+  var ta = document.getElementById('replytext');
+  var file = document.getElementById('replyfile');
+  return Boolean(selectedChat && (
+    (replyActivityActive && replyActivityChat === selectedChat) ||
+    (ta && ta.value.trim()) ||
+    (file && file.files && file.files[0])
+  ));
+}
+
+function selectLatestChatForVisibility(forceLatest) {
+  if (activeTab !== 'chats' || hasReplyDraft()) return false;
+  // During ordinary refreshes a manually opened chat stays selected. Reopening
+  // the tab passes forceLatest so the newest menu/message is visible again.
+  if (selectedChat && !autoSelectedChat && !forceLatest) return false;
+  var contacts = (chatData && chatData.contacts) || [];
+  if (!contacts.length) return false;
+  var latest = contacts.slice().sort(function (a, b) {
+    return String(b.lastTime || '').localeCompare(String(a.lastTime || ''));
+  })[0];
+  if (!latest || !latest.number) return false;
+  if (selectedChat === latest.number && !forceLatest) return false;
+  selectedChat = latest.number;
+  autoSelectedChat = true;
+  lastMsgSig = '';
+  return true;
+}
+
 async function refreshChats(force) {
   try {
     var r = await fetch('/chats', { headers: withKey() });
     var d = await r.json();
     if (r.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
     applyChatData(d);
+    // The Replies tab must not stay on an empty "choose a chat" pane after
+    // its first load. Select the latest contact before rendering messages.
+    selectLatestChatForVisibility();
     if (selectedChat) {
       // chat khola thakle notun reply auto "read" hoye jabe
       var c = findContact(selectedChat);
@@ -1344,6 +1431,7 @@ function openChat(number) {
     replyActivityActive = false;
   }
   selectedChat = number;
+  autoSelectedChat = false;            // manual chat choice is preserved
   replyTemplateId = '';
   lastMsgSig = '';                     // force re-render
   var c = findContact(number);
@@ -1559,7 +1647,8 @@ function renderCustomers() {
       + '<div class="cnum">' + esc(c.name || 'Customer') + (c.unsubscribed ? '<span class="stopchip">STOP</span>' : '')
       + (c.unread ? ' <span class="unread">' + c.unread + '</span>' : '') + '</div>'
       + '<div class="clast2">' + esc(label) + ' \u2022 ' + esc(trunc(c.lastText, 60)) + '</div>'
-      + '<div>' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</div>'
+      + '<div>' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('')
+      + (c.videoCall && c.videoCall.status ? '<span class="tagchip">Video: ' + esc(c.videoCall.status) + '</span>' : '') + '</div>'
       + '<div class="muted" style="font-size:11px;">' + (c.billCount || 0) + ' bill(s)' + (c.totalBillAmount ? ' \u2022 Rs. ' + Number(c.totalBillAmount).toFixed(2) : '') + '</div>'
       + '</div>'
       + '<button class="sec" onclick="openCustomerChat(\'' + esc(c.number) + '\')">&#128172; Chat</button>'
@@ -1594,6 +1683,9 @@ async function openCustomerHistory(number) {
     if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
     var c = d.contact || {};
     var html = '<p class="muted">' + esc(c.name || 'Customer') + ' \u2022 ' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</p>';
+    if (c.videoCall && c.videoCall.status) {
+      html += '<p class="muted">Video call: <b>' + esc(c.videoCall.status) + '</b>' + (c.videoCall.slot ? ' \u2022 ' + esc(c.videoCall.slot) : '') + '</p>';
+    }
     if (d.shop_address) html += '<p class="muted">&#127970; ' + esc(d.shop_address) + '</p>';
     html += '<h2>Bills (' + (d.bills || []).length + ')</h2>';
     if (!d.bills || !d.bills.length) html += '<div class="muted">No parsed BUSY bill yet.</div>';

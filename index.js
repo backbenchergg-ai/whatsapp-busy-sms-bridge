@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.11.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.12.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -58,6 +58,8 @@
  *   details after option selection, auto-reply backup/restore, and a modern digital dashboard theme.
  * v1.11.0: persistent custom menu body, two-minute per-customer menu sessions, per-chat Dashboard composer
  *   suppression with heartbeats, stable chat-message identities, and animated incoming/outgoing message bullets.
+ * v1.12.0: persistent Auto Reply ON/OFF control, latest-chat Replies visibility, and confirmed video-call
+ *   requests with numbered time slots plus a persistent pending-video customer tag/status.
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -87,7 +89,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -112,6 +114,13 @@ const PAYMENT_QR_ENABLED = String(process.env.PAYMENT_QR_ENABLED || 'true').toLo
 // incoming-message bill-history auto-reply. Set SHOP_ADDRESS to change it.
 const SHOP_ADDRESS = (process.env.SHOP_ADDRESS || 'Santipur Gobindapur Sonitala nearby Samiti ghorer samne').trim().slice(0, 300);
 const AUTO_REPLY_ENABLED = String(process.env.AUTO_REPLY_ENABLED || 'true').toLowerCase() !== 'false';
+// Video-call requests use numbered, fixed slots so customers never have to
+// guess a date/time format. Deployments can override the comma-separated list.
+const DEFAULT_VIDEO_CALL_TIME_SLOTS = ['Today 10:00 AM', 'Today 6:00 PM', 'Tomorrow 11:00 AM'];
+const VIDEO_CALL_TIME_SLOTS = String(process.env.VIDEO_CALL_TIME_SLOTS || DEFAULT_VIDEO_CALL_TIME_SLOTS.join(','))
+  .split(',').map((slot) => slot.trim()).filter(Boolean).slice(0, 9);
+const VIDEO_CALL_SESSION_TIMEOUT_MS = Math.max(1, Number(process.env.VIDEO_CALL_SESSION_TIMEOUT_MS) || 600000);
+const VIDEO_PENDING_TAG = 'pending video';
 // A customer menu session becomes inactive after two minutes. The timeout is
 // configurable only to make local/integration testing practical; production
 // default remains exactly two minutes.
@@ -398,6 +407,7 @@ const DEFAULT_TEMPLATE_SEED = [
 
 function defaultAutoReplySettings() {
   return {
+    enabled: AUTO_REPLY_ENABLED,
     menuTitle: 'AUTO REPLY MENU',
     menuInstruction: 'Please reply with 1, 2, 3 or 4 for details:',
     menuMessage: '',
@@ -481,7 +491,10 @@ try {
       // Contacts created by older versions did not have a tags field.
       Object.keys(store.contacts).forEach((number) => {
         const contact = store.contacts[number];
-        if (contact && typeof contact === 'object') contact.tags = normalizeTags(contact.tags);
+        if (contact && typeof contact === 'object') {
+          contact.tags = normalizeTags(contact.tags);
+          ensureVideoPendingTag(contact);
+        }
       });
       // A process crash can leave a schedule in running state. Make it due
       // again rather than leaving it stuck forever (at-least-once delivery).
@@ -538,6 +551,20 @@ function customMenuMessageValue(source) {
   return '';
 }
 
+function normalizeAutoReplyEnabled(value, fallback) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized) return fallback;
+    return !['false', '0', 'off', 'no', 'disabled'].includes(normalized);
+  }
+  return value !== false && value !== 0;
+}
+
+function isAutoReplyEnabled() {
+  return normalizeAutoReplyEnabled(store.autoReply && store.autoReply.enabled, AUTO_REPLY_ENABLED);
+}
+
 function makeAutoReplyId() {
   return 'ar-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 }
@@ -585,6 +612,7 @@ function normalizeAutoReplySettings() {
     });
   });
   store.autoReply = {
+    enabled: normalizeAutoReplyEnabled(current.enabled, AUTO_REPLY_ENABLED),
     menuTitle: cleanAutoReplyText(current.menuTitle, 100) || defaults.menuTitle,
     menuInstruction: cleanAutoReplyText(current.menuInstruction, 300) || defaults.menuInstruction,
     menuMessage: cleanAutoReplyText(customMenuMessageValue(current), 2000),
@@ -669,6 +697,13 @@ function normalizeTags(value) {
   return tags.slice(0, 12);
 }
 
+function ensureVideoPendingTag(contact) {
+  if (!contact || !contact.videoCall || contact.videoCall.status !== 'pending') return;
+  // Keep the system tag ahead of the user-tag limit so a full tag list cannot
+  // hide the pending-video state from the Dashboard.
+  contact.tags = normalizeTags([VIDEO_PENDING_TAG].concat(contact.tags || []));
+}
+
 function ensureContact(number) {
   if (!number) return null;
   if (!store.contacts[number]) {
@@ -678,6 +713,7 @@ function ensureContact(number) {
   }
   const contact = store.contacts[number];
   if (!Array.isArray(contact.tags)) contact.tags = normalizeTags(contact.tags);
+  ensureVideoPendingTag(contact);
   return contact;
 }
 
@@ -889,44 +925,205 @@ function parseAutoReplyChoice(text) {
   return clean && clean.length <= 40 ? clean : null;
 }
 
+function isVideoCallOption(option) {
+  return Boolean(option && !option.custom && String(option.option) === '2');
+}
+
 function buildAutoReplyChoice(number, choice) {
   const option = findAutoReplyOption(choice);
   if (!option) return buildAutoReplyMenu(number);
   const rendered = renderAutoReplyText(option.body, number, '');
   if (!rendered) return buildAutoReplyMenu(number);
-  // Option 4 (or any custom template) can embed the live bill history with
-  // {{bill_history}}. Other options get a compact professional detail card.
-  if (/\{\{\s*bill_history\s*\}\}/i.test(option.body)) return rendered;
   const settings = store.autoReply || defaultAutoReplySettings();
+  // Option 4 (or any custom template) can embed the live bill history with
+  // {{bill_history}}. Video Call Rules has its own confirmation step below.
+  if (!isVideoCallOption(option) && /\{\{\s*bill_history\s*\}\}/i.test(option.body)) return rendered;
+  const footer = isVideoCallOption(option)
+    ? '_Reply CONFIRM to request a video call, or CANCEL to cancel._'
+    : '_Please reply with an option to view more details._';
   return [
     settings.menuTitle,
     '',
     '*' + option.option + '. ' + option.label + '*',
     rendered,
     '',
-    '_Please reply with an option to view more details._',
+    footer,
   ].join('\n');
 }
 
+function getVideoCallSlots() {
+  const configured = VIDEO_CALL_TIME_SLOTS.length ? VIDEO_CALL_TIME_SLOTS : DEFAULT_VIDEO_CALL_TIME_SLOTS;
+  const slots = configured.map((slot) => String(slot).trim()).filter(Boolean).slice(0, 9);
+  return slots.length ? slots : DEFAULT_VIDEO_CALL_TIME_SLOTS;
+}
+
+function getActiveVideoCallState(number) {
+  const contact = store.contacts[number];
+  const state = contact && contact.videoCall;
+  if (!state || (state.stage !== 'awaiting_confirm' && state.stage !== 'awaiting_time')) return null;
+  const updated = Date.parse(state.updatedAt || state.requestedAt || '');
+  if (Number.isFinite(updated) && Date.now() - updated >= VIDEO_CALL_SESSION_TIMEOUT_MS) {
+    contact.videoCall = Object.assign({}, state, {
+      stage: null,
+      status: 'expired',
+      expiredAt: nowIso(),
+      updatedAt: nowIso(),
+    });
+    persistStore();
+    return null;
+  }
+  return state;
+}
+
+function setVideoCallState(number, stage, status, extra) {
+  const contact = ensureContact(number);
+  if (!contact) return null;
+  contact.videoCall = Object.assign({}, contact.videoCall || {}, {
+    stage,
+    status,
+    updatedAt: nowIso(),
+  }, extra || {});
+  persistStore();
+  return contact.videoCall;
+}
+
+function clearActiveVideoCallFlow(number) {
+  const contact = store.contacts[number];
+  const state = contact && contact.videoCall;
+  if (!state || (state.stage !== 'awaiting_confirm' && state.stage !== 'awaiting_time')) return;
+  contact.videoCall = Object.assign({}, state, { stage: null, status: 'cancelled', updatedAt: nowIso() });
+  persistStore();
+}
+
+function buildVideoCallTimePrompt() {
+  const slots = getVideoCallSlots();
+  const rows = ['*Select your preferred video call time:*', ''];
+  slots.forEach((slot, index) => rows.push((index + 1) + '. ' + slot));
+  rows.push('', '_Reply with a slot number (1-' + slots.length + ')._', '_Reply CANCEL to cancel._');
+  return rows.join('\n');
+}
+
+function buildVideoCallPendingMessage(number, slot, slotNumber) {
+  const contact = ensureContact(number) || {};
+  const rows = [
+    '*PENDING VIDEO CALL*',
+    '',
+    'Dear *' + (contact.name || 'Customer') + '*,',
+    'Your video call request is *pending*.',
+    'Preferred time: *' + slot + '* (slot ' + slotNumber + ').',
+    'Our team will confirm the time with you shortly.',
+    '',
+    '_Status: pending video_',
+  ];
+  if (SHOP_ADDRESS) rows.push('', '*Shop:* ' + SHOP_ADDRESS);
+  return rows.join('\n');
+}
+
+function markVideoCallPending(number, slot, slotNumber) {
+  const contact = ensureContact(number);
+  if (!contact) return;
+  const requestedAt = nowIso();
+  contact.videoCall = Object.assign({}, contact.videoCall || {}, {
+    stage: null,
+    status: 'pending',
+    slot,
+    slotNumber,
+    tag: VIDEO_PENDING_TAG,
+    requestedAt,
+    updatedAt: requestedAt,
+  });
+  ensureVideoPendingTag(contact);
+  persistStore();
+  addLog({ source: 'auto_reply', mobile: number, message: '[pending video: ' + slot + ']', status: 'video_pending' });
+}
+
+async function sendAutoReplyText(number, jid, text) {
+  const result = await sendTracked(jid, { text }, { source: 'auto_reply', message: text });
+  const deliveryId = deliveryIdFromResult(result);
+  addChatMessage(number, 'out', { text, deliveryId, source: 'auto_reply' });
+  addLog({ source: 'auto_reply', mobile: number, message: text, status: 'sent', deliveryId });
+  return deliveryId;
+}
+
+async function processVideoCallMessage(number, jid, plain, state) {
+  if (isReplyComposing(number)) {
+    clearAutoReplySession(number);
+    return true;
+  }
+  const text = String(plain || '').trim();
+  const key = text.replace(/\s*[!.,]$/, '').trim().toLowerCase();
+  const cancel = /^(cancel|cancelled|canceled|no|cancel video|cancel video call)$/i.test(key);
+  if (cancel) {
+    await sendAutoReplyText(number, jid, '*Video call request cancelled.*\n\nYou can reply 2 to request it again.');
+    setVideoCallState(number, null, 'cancelled');
+    touchAutoReplySession(number, false);
+    return true;
+  }
+
+  if (state.stage === 'awaiting_confirm') {
+    // A different exact menu option always remains available. This preserves
+    // the existing 1/3/4 and custom-keyword flows after viewing option 2.
+    const choice = parseAutoReplyChoice(text);
+    const option = choice ? findAutoReplyOption(choice) : null;
+    if (option && !isVideoCallOption(option)) {
+      clearActiveVideoCallFlow(number);
+      return false;
+    }
+    const confirmed = /^(confirm|confirmed|yes|y|video|video call|book|book video|request video call)$/i.test(key);
+    if (!confirmed) {
+      await sendAutoReplyText(number, jid, '*Video call request*\n\nReply *CONFIRM* to select a time, or *CANCEL* to cancel.');
+      touchAutoReplySession(number, false);
+      return true;
+    }
+    await sendAutoReplyText(number, jid, buildVideoCallTimePrompt());
+    setVideoCallState(number, 'awaiting_time', 'awaiting_time');
+    touchAutoReplySession(number, false);
+    return true;
+  }
+
+  if (state.stage === 'awaiting_time') {
+    const slots = getVideoCallSlots();
+    const slotNumber = /^([1-9]\d*)$/.exec(key);
+    const selectedNumber = slotNumber ? Number(slotNumber[1]) : 0;
+    if (!selectedNumber || !slots[selectedNumber - 1]) {
+      await sendAutoReplyText(number, jid, '*Please select a valid time slot.*\n\n' + buildVideoCallTimePrompt());
+      touchAutoReplySession(number, false);
+      return true;
+    }
+    const slot = slots[selectedNumber - 1];
+    await sendAutoReplyText(number, jid, buildVideoCallPendingMessage(number, slot, selectedNumber));
+    markVideoCallPending(number, slot, selectedNumber);
+    touchAutoReplySession(number, false);
+    return true;
+  }
+  return false;
+}
+
 async function processAutoReply(number, jid, plain) {
-  if (!AUTO_REPLY_ENABLED || isUnsubscribed(number)) return;
+  if (!isAutoReplyEnabled() || isUnsubscribed(number)) return;
   if (isReplyComposing(number)) {
     clearAutoReplySession(number);
     console.log('[AUTO_REPLY] paused while dashboard reply is being composed -> ' + jid);
     return;
   }
   try {
+    const videoState = getActiveVideoCallState(number);
+    if (videoState && await processVideoCallMessage(number, jid, plain, videoState)) return;
+
     const choice = parseAutoReplyChoice(plain);
     const option = choice ? findAutoReplyOption(choice) : null;
     const existingSession = getAutoReplySession(number);
     let autoReply = null;
     let menuSent = false;
+    let videoRulesSent = false;
     if (option) {
       // An option whose variables render to an empty string falls back to the
       // menu, so record that fact for the next ordinary message as well.
       const renderedOption = renderAutoReplyText(option.body, number, '');
-      if (renderedOption) autoReply = buildAutoReplyChoice(number, choice);
-      else {
+      if (renderedOption) {
+        autoReply = buildAutoReplyChoice(number, choice);
+        videoRulesSent = isVideoCallOption(option);
+      } else {
         autoReply = buildAutoReplyMenu(number);
         menuSent = true;
       }
@@ -943,10 +1140,8 @@ async function processAutoReply(number, jid, plain) {
       clearAutoReplySession(number);
       return;
     }
-    const autoResult = await sendTracked(jid, { text: autoReply }, { source: 'auto_reply', message: autoReply });
-    const autoDeliveryId = deliveryIdFromResult(autoResult);
-    addChatMessage(number, 'out', { text: autoReply, deliveryId: autoDeliveryId, source: 'auto_reply' });
-    addLog({ source: 'auto_reply', mobile: number, message: autoReply, status: 'sent', deliveryId: autoDeliveryId });
+    await sendAutoReplyText(number, jid, autoReply);
+    if (videoRulesSent) setVideoCallState(number, 'awaiting_confirm', 'awaiting_confirmation');
     touchAutoReplySession(number, menuSent);
     console.log('[AUTO_REPLY] sent -> ' + jid);
   } catch (e) {
@@ -1590,6 +1785,7 @@ async function startSock() {
           const plain = String(text || '').trim();
           if (plain && STOP_RE.test(plain)) {
             clearAutoReplySession(key);
+            clearActiveVideoCallFlow(key);
             unsubscribeNumber(key, 'reply');
             try {
               const confirmationResult = await sendTracked(jid, { text: OPTOUT_CONFIRM_MESSAGE }, { source: 'optout', message: OPTOUT_CONFIRM_MESSAGE });
@@ -1606,6 +1802,7 @@ async function startSock() {
           // ---- START -> subscribe again ----
           if (plain && START_RE.test(plain)) {
             clearAutoReplySession(key);
+            clearActiveVideoCallFlow(key);
             if (resubscribeNumber(key)) {
               try {
                 const welcomeResult = await sendTracked(jid, { text: RESUB_WELCOME_MESSAGE }, { source: 'optin', message: RESUB_WELCOME_MESSAGE });
@@ -1624,7 +1821,7 @@ async function startSock() {
           // message starts a fresh session and receives the menu again.
           // STOP/START above keep their dedicated flows. While the dashboard
           // user is composing a reply in this chat, general auto-reply is paused.
-          if (AUTO_REPLY_ENABLED && !isUnsubscribed(key)) {
+          if (isAutoReplyEnabled() && !isUnsubscribed(key)) {
             await queueAutoReply(key, () => processAutoReply(key, jid, plain));
           }
 
@@ -1779,7 +1976,7 @@ app.get('/status', (req, res) => {
     cpu: system.cpu_percent,
     system,
     shop_address: SHOP_ADDRESS,
-    auto_reply: AUTO_REPLY_ENABLED,
+    auto_reply: isAutoReplyEnabled(),
   });
 });
 
@@ -1917,6 +2114,7 @@ app.get('/chats', requireKey, (req, res) => {
         lastDir: c.lastDir || '',
         unread: c.unread || 0,
         tags: c.tags || [],
+        videoCall: c.videoCall || null,
         unsubscribed: Boolean(store.unsub[number]),
         billCount: bills.length,
         lastBillAt: bills.length ? bills[0].time : '',
@@ -1961,7 +2159,7 @@ app.get('/customers/history', requireKey, (req, res) => {
     messages: store.chats[number] || [],
     bills: billsForCustomer(number).map(ensureBillReturnDate),
     shop_address: SHOP_ADDRESS,
-    auto_reply: AUTO_REPLY_ENABLED,
+    auto_reply: isAutoReplyEnabled(),
   });
 });
 
@@ -1982,6 +2180,8 @@ app.post('/customers/tags', requireKey, (req, res) => {
     tags = normalizeTags(current.concat(add).filter((tag) => !remove.has(tag.toLowerCase())));
   }
   contact.tags = tags;
+  ensureVideoPendingTag(contact);
+  tags = contact.tags;
   persistStore();
   addLog({ source: 'dashboard', mobile: number, message: '[tags: ' + (tags.join(', ') || 'none') + ']', status: 'tagged' });
   res.json({ success: true, number, tags });
@@ -2104,6 +2304,7 @@ app.post('/customers/restore', requireKey, (req, res) => {
         lastDir: String(b.lastDir || ''),
         unread: Number(b.unread) || 0,
         tags: normalizeTags(b.tags),
+        videoCall: b.videoCall && typeof b.videoCall === 'object' ? Object.assign({}, b.videoCall) : null,
       };
       contactsAdded++;
     } else {
@@ -2118,8 +2319,14 @@ app.post('/customers/restore', requireKey, (req, res) => {
       // unread never decreases during a restore
       if ((Number(b.unread) || 0) > (cur.unread || 0)) cur.unread = Number(b.unread);
       cur.tags = normalizeTags((cur.tags || []).concat(normalizeTags(b.tags)));
+      if (b.videoCall && typeof b.videoCall === 'object') {
+        const backupTime = String(b.videoCall.updatedAt || b.videoCall.requestedAt || '');
+        const currentTime = String(cur.videoCall && (cur.videoCall.updatedAt || cur.videoCall.requestedAt) || '');
+        if (!cur.videoCall || backupTime >= currentTime) cur.videoCall = Object.assign({}, b.videoCall);
+      }
       contactsUpdated++;
     }
+    ensureVideoPendingTag(store.contacts[n]);
     // /chats exports carry the STOP flag on the contact itself
     if (b.unsubscribed && !store.unsub[n]) {
       store.unsub[n] = { time: String(b.lastTime || nowIso()), source: 'restore' };
@@ -2446,13 +2653,33 @@ app.delete('/templates/:id', requireKey, deleteTemplate);
 // ---- persistent Auto Reply Studio (menu + options + custom templates) ----
 app.get('/auto-reply', requireKey, (req, res) => {
   normalizeAutoReplySettings();
-  res.json(Object.assign({
-    success: true,
-    enabled: AUTO_REPLY_ENABLED,
+  res.json(Object.assign({ success: true }, store.autoReply, {
+    enabled: isAutoReplyEnabled(),
     session_timeout_ms: AUTO_REPLY_SESSION_TIMEOUT_MS,
     session_timeout_seconds: AUTO_REPLY_SESSION_TIMEOUT_MS / 1000,
-  }, store.autoReply));
+    video_call_slots: getVideoCallSlots(),
+    video_call_session_timeout_ms: VIDEO_CALL_SESSION_TIMEOUT_MS,
+    video_pending_tag: VIDEO_PENDING_TAG,
+  }));
 });
+
+function setAutoReplyEnabled(req, res) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const current = isAutoReplyEnabled();
+  const requested = body.enabled !== undefined ? body.enabled : body.active;
+  const enabled = requested === undefined
+    ? !current
+    : normalizeAutoReplyEnabled(requested, !current);
+  store.autoReply.enabled = enabled;
+  autoReplySessions.clear();
+  if (!enabled) Object.keys(store.contacts).forEach(clearActiveVideoCallFlow);
+  normalizeAutoReplySettings();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[auto-reply ' + (enabled ? 'enabled' : 'disabled') + ']', status: enabled ? 'auto_reply_enabled' : 'auto_reply_disabled' });
+  res.json({ success: true, enabled: isAutoReplyEnabled() });
+}
+app.post('/auto-reply/toggle', requireKey, setAutoReplyEnabled);
+app.post('/auto-reply/enabled', requireKey, setAutoReplyEnabled);
 
 app.post('/auto-reply/menu', requireKey, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
