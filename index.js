@@ -181,7 +181,8 @@ function styleBusyDetails(raw) {
 // Handles BUSY's real wording: "Dear 'TANMOY KUNDU', Please find attached
 // 'Sales Invoice' for Rs. 1.00. Regards, MMSK \r\nfiles.busy.in/?AdXGg3Fe9"
 function parseBusyBill(raw) {
-  const text = String(raw || '');
+  const text = String(raw || '').replace(/[\u2010-\u2015\u2212]/g, '-');
+  const fieldText = text.replace(/\s*([/-])\s*/g, '$1').replace(/(\d)\s*\.\s*(\d)/g, '$1.$2');
   const bill = { amount: null, invoice: null, name: null, mobile: null, product: null, productAmount: null, docType: null, date: null, fileLink: null, regards: null };
   const clean = (s) => String(s || '').replace(/^['"\u2018\u2019]+|['"\u2018\u2019]+$/g, '').trim();
   // amount: "Rs. 1890.00" / "RS 1890" / "INR 1,890.50" / rupee-symbol 1890
@@ -202,11 +203,12 @@ function parseBusyBill(raw) {
   }
   const mobileNo = text.match(/\b(?:mobile|mobile\s*no|phone)\s*(?:no|number)?\s*[:.\-]?\s*([+]?[\d][\d \t-]{7,15})/i);
   if (mobileNo) bill.mobile = mobileNo[1].replace(/[\s-]/g, '');
-  // invoice/bill number: "Invoice No: 123", "Bill No. MSK/24-25/045", "#INV-7".
-  // the match must contain at least one digit so plain words never match
+  // invoice/bill number: "Invoice No: 123", "Bill No. MSK/24-25/045",
+  // "Sale Vch No: N/5667/2026-27", or "#INV-7". The match must contain at
+  // least one digit so plain words never match.
   const inv =
-    text.match(/(?:invoice|bill)\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\/\-.]*\d[A-Za-z0-9\/\-.]*)/i) ||
-    text.match(/#\s*([A-Za-z0-9][A-Za-z0-9\/\-]*\d[A-Za-z0-9\/\-]*)/);
+    fieldText.match(/(?:invoice|bill|vch|(?:sale|sales|purchase|purchases)\s+(?:vch|voucher))\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9\/\-.]*\d[A-Za-z0-9\/\-.]*)/i) ||
+    fieldText.match(/#\s*([A-Za-z0-9][A-Za-z0-9\/\-]*\d[A-Za-z0-9\/\-]*)/);
   if (inv) bill.invoice = inv[1].trim();
   // document type: "Please find attached 'Sales Invoice'" (BUSY wording)
   const doc =
@@ -220,8 +222,16 @@ function parseBusyBill(raw) {
     const n = clean(nm[1]).replace(/\s+/g, ' ');
     if (n && !/^customer$/i.test(n)) bill.name = n;
   }
-  // bill date: "dated 14-12-2026" / "Date: 14/12/2026"
-  const dt = text.match(/(?:dated?|date)\s*[:\-]?\s*(\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4})/i);
+  // BUSY/PDF exports may use "Customer:" (including a value on the next
+  // line) instead of Dear 'NAME'. Reuse the shared parser for that fallback
+  // so the WhatsApp card and uploaded-PDF path accept the same layouts.
+  if (!bill.name && /\b(?:customer|party|buyer)\b/i.test(text)) {
+    const extractedName = billSlip.parseBusyBillText(text).name;
+    if (extractedName) bill.name = extractedName;
+  }
+  // bill date: "dated 14-12-2026" / "Date: 14/12/2026". PDF text can
+  // contain Unicode dashes or spaces around the separators.
+  const dt = fieldText.match(/(?:dated?|date)\s*[:\-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i);
   if (dt) bill.date = dt[1];
   // BUSY cloud invoice PDF link: "files.busy.in/?AdXGg3Fe9"
   const fl = text.match(/((?:https?:\/\/)?files\.busy\.in\/[^\s'"<>]+)/i);

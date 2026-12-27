@@ -74,24 +74,46 @@ async function extractBillPdfText(input, options) {
 }
 
 function parseBusyBillText(text) {
-  const source = String(text || '').replace(/\r/g, '').slice(0, 20000);
+  const source = String(text || '')
+    .replace(/\r/g, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .slice(0, 20000);
   const lines = source.split('\n');
   const flat = source.replace(/\s+/g, ' ').trim();
-  const first = (regex) => {
-    const match = flat.match(regex);
+  // Some PDF extractors return "27 - 12 - 2026" or "MMSK - 20261227 - 001"
+  // as separate glyph runs. Normalize only the field text used by the
+  // invoice/date expressions; prose and product names keep their spacing.
+  const fieldFlat = flat.replace(/\s*([/-])\s*/g, '$1').replace(/(\d)\s*\.\s*(\d)/g, '$1.$2');
+  const first = (regex, input) => {
+    const match = String(input || flat).match(regex);
     return match && match[1] ? clean(match[1], 180) : '';
   };
 
   // These expressions also handle BUSY's single-line message wording. PDF
   // extraction normally supplies one labelled field per line, while BUSY may
-  // put the invoice, date, product and amounts on the same line.
-  const invoice = first(/(?:invoice|bill)\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9/_.-]*\d[A-Za-z0-9/_.-]*)/i);
-  const date = first(/(?:dated?|date)\s*[:\-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i);
+  // put the invoice, date, product and amounts on the same line. BUSY SMS
+  // templates also use "Sale Vch No" / "Sales Voucher No" for the invoice.
+  const invoice = first(/(?:invoice|bill|vch|(?:sale|sales|purchase|purchases)\s+(?:vch|voucher))\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9/_.-]*\d[A-Za-z0-9/_.-]*)/i, fieldFlat);
+  const date = first(/(?:dated?|date)\s*[:\-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i, fieldFlat);
   let name = first(/\bDear\s+'([^']+)'/i) || first(/\bDear\s+([^,\n]{2,60}),/i);
   if (!name) {
-    for (const line of lines) {
+    const nextField = /^(?:invoice|bill|vch|(?:sale|sales|purchase|purchases)\s+(?:vch|voucher)|dated?|date|mobile|phone|contact|product|item|amount|total|grand|net)\b/i;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
       const match = line.match(/(?:customer|party|buyer)(?:\s+name)?\s*[:\-]\s*([^|\n]{2,120}?)(?=\s+(?:invoice|date|mobile|phone|contact|product|item|amount|total|grand|net)\b|$)/i);
       if (match) { name = clean(match[1], 120); break; }
+      // A PDF can put the value on the next printed line after a bare
+      // "Customer:" label. Do not consume the next labelled field or an
+      // underscore placeholder as though it were a customer name.
+      if (!/(?:customer|party|buyer)(?:\s+name)?\s*[:\-]\s*$/i.test(line)) continue;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const candidate = lines[j].trim();
+        if (!candidate) continue;
+        if (nextField.test(candidate) || /^_{2,}$/.test(candidate)) break;
+        name = clean(candidate, 120);
+        break;
+      }
+      if (name) break;
     }
   }
   name = name.replace(/^[_]+$|[_]+$/g, '').trim();
@@ -121,6 +143,9 @@ function parseBusyBillText(text) {
     break;
   }
   if (!total) total = first(/(?:^|\s)amount\s*(?:is)?\s*[:\-]?\s*(?:(?:rs|inr)\.?\s*|₹\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
+  // BUSY's SMS/PDF variant says "account has been debited by Rs. …"
+  // instead of using a Total Amount label.
+  if (!total) total = first(/\bdebited\s+(?:by|with)\s*(?:(?:rs|inr)\.?\s*|₹\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
   const money = (value) => clean(String(value || '')
     .replace(/^(?:rs\.?|inr|₹)\s*/i, '')
     .replace(/^[_]+|[_]+$/g, '')
