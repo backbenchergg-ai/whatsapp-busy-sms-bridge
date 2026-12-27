@@ -18,7 +18,7 @@ https://your-app.onrender.com/send?mobile=MOB&message=MSG
 This app (Node.js + Baileys, WhatsApp Web session)
         |
         v
-Customer's WhatsApp  ->  1) bill details (stylish frame)
+Customer's WhatsApp  ->  1) Ma Manasha Saree Kuthir bill slip
                          2) UPI payment QR (bill amount pre-filled)
                          3) thank-you template + community link
 ```
@@ -75,20 +75,37 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)
 - 🏷️ **Pending video status**: a valid slot selection sends a WhatsApp confirmation containing **pending video** and saves the same status/tag on the customer. It appears in Customers, customer History, chat data, and JSON backup/restore.
 - 🔘 **Persistent Auto Reply switch**: the Auto Reply Studio has an ON/OFF control for all general auto-replies, including the video-call flow. The choice is saved in `store.json` and backup/restore; manual Dashboard replies and BUSY bill messages are unaffected. The existing two-minute menu session and duplicate suppression are unchanged.
 
+## What's new in v1.13.0 — filled bill PDF + exchange QR
+
+- 🧾 **Filled customer slip:** when a BUSY bill has a PDF link (or an explicit BUSY PDF URL), the app now generates the outgoing document from `templates/bill-slip-template.pdf` instead of forwarding the stale BUSY PDF. The slip keeps **MA MANASHA SAREE KUTHIR**, **Date**, **Invoice Number**, customer/mobile, product, product amount and **Total Amount** fields filled from the current request. A bill without a PDF link keeps the existing text/UPI/thank-you flow; explicit Dashboard PDF uploads are not rewritten.
+- 🔳 **Bill-data QR on the new PDF:** the filled slip includes a new **BILL DATA QR**. It contains a versioned MMSK bill reference/snapshot, not the old linear barcode or UPI payment QR. The existing UPI QR behavior is unchanged.
+- 📱 **Dashboard Bill Exchange tab:** scan a printed slip with the camera, upload a photo/PDF, or paste the decoded QR text. The Dashboard retrieves the saved bill when available (with the QR snapshot as a fallback) and shows customer, invoice, product, amounts, **elapsed days ago**, **remaining days**, return date and exchange status.
+- 🗓️ **100-day window:** calculations use UTC calendar dates. On the bill date, elapsed = **0** and remaining = **100**; on bill date +100 days, remaining = **0** and the window is still active. Later scans show the window as expired. Customer History also includes these day counts and the exchange limit.
+- 💱 **20% exchange limit:** maximum exchange value = **20% of the purchase/bill amount**. For example, ₹100 of goods has a maximum exchange value of **₹20**; ₹1,890 has a maximum of **₹378**. It is not a fee, refund or flat ₹20 rule.
+- 🔗 **Scan API:** `POST /bills/scan` accepts `{ "payload": "MMSK-BILL:v1:..." }` (and uses the same `API_KEY` protection as the Dashboard). The browser decoder assets are served locally; no CDN is required. Bengali/Latin font licenses are included under `assets/fonts/`.
+
 ## The base messages per bill (v1.4.0)
 
 Every BUSY request delivers **three base messages**, a few seconds apart so WhatsApp never blocks them. When BUSY includes a `files.busy.in` PDF link, the PDF is sent as an **additional document** before the payment QR/template:
 
-**1) BUSY bill details — stylish frame** (date and amount auto-bolded when detected):
+**1) MA MANASHA SAREE KUTHIR bill slip** — Date, Invoice Number and Total Amount are taken from BUSY's message:
 
 ```
 🧾 *MA MANASHA SAREE KUTHIR* 🧾
 ━━━━━━━━━━━━━━━━━━
 
-Dear Customer, dated *14-12-2026* for *Rs. 1890.00* has been generated. If there is a rejection of a product, you can change it within 100 days. - MA MANASHA SAREE KUTHIR
+📄 *BILL SLIP*
+
+👤 Customer: *Rahul Kumar*
+📅 Date: *14-12-2026*
+🧾 Invoice Number: *123*
+💰 Total Amount: *Rs. 1890.00*
 
 ━━━━━━━━━━━━━━━━━━
+💬 _Regards, MA MANASHA SAREE KUTHIR_
 ```
+
+BUSY should supply the actual date, invoice number and total amount. The parser accepts common BUSY labels such as `Bill No`, `Invoice No`, `Invoice Number`, `dated`, `Date`, `Rs.`, `INR`, `₹`, `Amount`, and `Total Amount`.
 
 **2) UPI payment QR** — sent ~0.8 s later as an image. The QR is a UPI deep-link:
 
@@ -103,8 +120,9 @@ upi://pay?pa=MSMAAMANASASAREEKUTHIR.eazypay@icici&pn=MA%20MANASHA%20SAREE%20KUTH
 ```
 💳 *PLEASE CLEAR YOUR BILL PAYMENT* 💳
 
-🧾 Invoice: *MSK/24-25/045*
-💰 Amount: *Rs. 1890.00*
+📅 Date: *14-12-2026*
+🧾 Invoice Number: *MSK/24-25/045*
+💰 Total Amount: *Rs. 1890.00*
 
 📱 Scan this QR with any UPI app
 (GPay • PhonePe • Paytm • BHIM)
@@ -153,7 +171,7 @@ _Your happiness is our priority_ 💖
 - **Auto Reply Studio + modern theme** — persistent menu/default-option/custom-template CRUD, custom menu body, menu-only initial replies and a modern digital dashboard (v1.10.0/v1.11.0)
 - **Live Dashboard messages** — two-minute per-chat menu sessions, per-chat composer suppression and deduplicated animated incoming/outgoing bullets (v1.11.0)
 - **Video-call requests + persistent Auto Reply control** — CONFIRM → numbered preferred-time slots, pending-video WhatsApp/Dashboard status, latest-chat Replies visibility, and a saved ON/OFF switch (v1.12.0)
-- **PDF documents** — automatic BUSY bill PDFs plus dashboard/API PDF sending (v1.8.0)
+- **PDF documents** — automatic BUSY bill PDFs plus dashboard/API PDF sending (v1.8.0); v1.13.0 fills the MMSK template with current bill values and a scannable bill-data QR
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
 - **Dark / Light / System theme + animations** (v1.7.0)
@@ -251,7 +269,7 @@ The JSON reply shows what follows the bill: `"following": ["payment", "template"
 That means BUSY called `/send` with the customer number but **without any message text** — the bill-details frame and the payment QR are built from BUSY's own message text, so nothing extra can go out. Fix it in BUSY → Administration → Configuration → **SMS Configuration**:
 
 1. The gateway URL must include the message parameter: `https://YOUR-APP.onrender.com/send?mobile=MOB&message=MSG` — use the exact placeholder names your BUSY version shows (some versions write `%MOB%` / `%MSG%`, others `#Mobile#` / `#Message#`).
-2. The SMS body/message template inside BUSY must not be empty — for example: `Dear {CustomerName}, Invoice {InvoiceNo} dated {Date} for Rs. {NetAmount} has been generated. - MA MANASHA SAREE KUTHIR`.
+2. The SMS body/message template inside BUSY must not be empty. Use BUSY's available customer/date/invoice/amount placeholders, for example: `Ma Manasha Saree Kuthir Bill Slip - Date: {Date}, Invoice Number: {InvoiceNo}, Total Amount: Rs. {NetAmount}`.
 3. Raise the SMS length limit in the same screen (160 → 999) so the full bill text is sent.
 
 Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact parameters BUSY sent — so you can see immediately whether the message text arrives and under which parameter name. The browser test reply also carries a `NO_MESSAGE_TEXT_FROM_BUSY` warning when the text is missing.
