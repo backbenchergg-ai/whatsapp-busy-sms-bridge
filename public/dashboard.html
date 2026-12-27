@@ -156,6 +156,14 @@
   .pdf-link { display:inline-block; margin:4px 0; color:#53bdeb; font-size:12.5px; }
   .history-panel { margin-top:14px; padding:12px; border:1px solid var(--input-border); border-radius:10px; background:var(--list-bg); }
   .history-bill { padding:8px 0; border-bottom:1px solid var(--sep); font-size:12.5px; }
+  .exchange-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:9px; margin-top:12px; }
+  .exchange-grid .stat { margin:0; }
+  .exchange-status { margin-top:12px; padding:10px 12px; border:1px solid var(--input-border); border-radius:10px; background:var(--stat-bg); color:var(--muted); font-size:12.5px; line-height:1.55; }
+  .exchange-status.active { border-color:#00a884; color:#25d366; }
+  .exchange-status.expired { border-color:#f15c6d; color:#f15c6d; }
+  .bill-scan-video { width:100%; max-height:360px; margin-top:12px; border-radius:12px; background:#000; object-fit:cover; }
+  .bill-scan-actions { margin-top:10px; }
+  .bill-scan-actions input { display:none; }
   .schedule-row { padding:10px; margin-top:8px; border:1px solid var(--input-border); border-radius:9px; background:var(--list-bg); }
   .schedule-row .smeta { font-size:12px; color:var(--muted); margin-top:4px; }
   .report-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; margin-top:10px; }
@@ -295,6 +303,7 @@
     <div class="tab" id="tab-logs" onclick="showTab('logs')">&#128203; BUSY Logs</div>
     <div class="tab" id="tab-chats" onclick="showTab('chats')">&#128172; Replies <span class="nbadge" id="unbadge">0</span></div>
     <div class="tab" id="tab-customers" onclick="showTab('customers')">&#128101; Customers</div>
+    <div class="tab" id="tab-exchange" onclick="showTab('exchange')">&#129535; Bill Exchange</div>
     <div class="tab" id="tab-templates" onclick="showTab('templates')">&#128221; Templates</div>
     <div class="tab" id="tab-auto-reply" onclick="showTab('auto-reply')">&#129302; Auto Reply</div>
     <div class="tab" id="tab-broadcast" onclick="showTab('broadcast')">&#128226; Broadcast</div>
@@ -401,6 +410,32 @@
         </div>
         <div class="muted" id="restoreinfo"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- ================= BILL QR / EXCHANGE TAB ================= -->
+  <div id="pane-exchange" class="hidden">
+    <div class="card">
+      <h2>&#129535; Scan customer bill QR</h2>
+      <p class="muted">Customer-er filled bill slip-e <b>BILL DATA QR</b> scan korun. Camera diye printed slip scan korte paren, ba photo/PDF upload korte paren. Dashboard-e bill details, elapsed days, remaining days ar exchange limit dekha jabe.</p>
+      <div class="row bill-scan-actions">
+        <button onclick="startBillCamera()">&#128247; Start camera</button>
+        <button class="sec" onclick="stopBillScanner()">Stop camera</button>
+        <label class="attachlbl">&#128196; Upload photo / PDF<input type="file" id="billScanFile" accept="image/*,.pdf,application/pdf" onchange="scanBillFile(this.files[0]); this.value='';"></label>
+      </div>
+      <video id="billScanVideo" class="bill-scan-video" playsinline muted hidden></video>
+      <canvas id="billScanCanvas" hidden></canvas>
+      <div class="form-result" id="billScanStatus" role="status">Camera or photo/PDF diye scan shuru korun.</div>
+      <div class="row" style="margin-top:12px; align-items:flex-end;">
+        <div style="flex:1;"><label class="field-label" for="billPayloadInput">Pasted QR text (fallback)</label><input id="billPayloadInput" placeholder="MMSK-BILL:v1:..."></div>
+        <button class="sec" onclick="scanBillPayload()">Check QR</button>
+      </div>
+      <div id="billScanResult"></div>
+    </div>
+    <div class="card">
+      <h2>Exchange facility rule</h2>
+      <p class="muted">Maximum exchange value = <b>20% of the purchase/bill amount</b>. Example: Rs. 100 goods can be exchanged for up to Rs. 20 worth of goods. This is not a fee, refund or flat Rs. 20 rule.</p>
+      <p class="muted">The exchange window runs from the bill date through bill date + <b>100 days</b>. Elapsed days and remaining days are calculated from the scanned bill date.</p>
     </div>
   </div>
 
@@ -622,6 +657,7 @@
     </div>
   </div>
 
+<script src="/vendor/jsqr.js"></script>
 <script>
 var labels = {
   starting: 'Starting\u2026',
@@ -687,7 +723,7 @@ function saveKey() { localStorage.setItem('wa_key', document.getElementById('api
 
 function showTab(t) {
   activeTab = t;
-  ['status','logs','chats','customers','templates','auto-reply','broadcast','reports'].forEach(function (x) {
+  ['status','logs','chats','customers','exchange','templates','auto-reply','broadcast','reports'].forEach(function (x) {
     document.getElementById('tab-' + x).classList.toggle('active', x === t);
     document.getElementById('pane-' + x).classList.toggle('hidden', x !== t);
   });
@@ -705,6 +741,7 @@ function showTab(t) {
     refreshTemplates();
     refreshChats(true);
   }
+  if (t !== 'exchange' && typeof stopBillScanner === 'function') stopBillScanner();
   if (t === 'customers') refreshCustomers();
   if (t === 'templates') refreshTemplates();
   if (t === 'auto-reply') refreshAutoReply();
@@ -1602,6 +1639,207 @@ async function sendReply() {
   }
 }
 
+/* ---------- bill QR scanner + exchange facility ---------- */
+var billScanStream = null;
+var billScanTimer = null;
+var billScanBusy = false;
+var billScanRunId = 0;
+
+function billScanStatus(text, isError) {
+  var el = document.getElementById('billScanStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'form-result' + (isError ? ' error' : '');
+}
+
+function stopBillScanner() {
+  billScanRunId += 1;
+  if (billScanTimer) { clearInterval(billScanTimer); billScanTimer = null; }
+  if (billScanStream) {
+    (billScanStream.getTracks ? billScanStream.getTracks() : []).forEach(function (track) { track.stop(); });
+    billScanStream = null;
+  }
+  var video = document.getElementById('billScanVideo');
+  if (video) { video.srcObject = null; video.hidden = true; }
+  billScanBusy = false;
+}
+
+function decodeBillCanvas(canvas) {
+  if (!window.jsQR) throw new Error('QR decoder did not load. Refresh the Dashboard and try again.');
+  var context = canvas.getContext('2d', { willReadFrequently: true });
+  var image = context.getImageData(0, 0, canvas.width, canvas.height);
+  var code = window.jsQR(new Uint8ClampedArray(image.data), image.width, image.height, { inversionAttempts: 'attemptBoth' });
+  return code && code.data ? code.data : '';
+}
+
+function billImageCanvas(image) {
+  var canvas = document.getElementById('billScanCanvas');
+  var scale = Math.min(1, 2400 / Math.max(1, image.width || image.naturalWidth || 1, image.height || image.naturalHeight || 1));
+  canvas.width = Math.max(1, Math.round((image.width || image.naturalWidth) * scale));
+  canvas.height = Math.max(1, Math.round((image.height || image.naturalHeight) * scale));
+  var context = canvas.getContext('2d', { willReadFrequently: true });
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function readBillImage(file) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var image = new Image();
+      image.onload = function () { resolve(image); };
+      image.onerror = function () { reject(new Error('Image could not be read')); };
+      image.src = reader.result;
+    };
+    reader.onerror = function () { reject(new Error('File could not be read')); };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function scanBillImage(file, runId) {
+  var image = await readBillImage(file);
+  if (runId !== billScanRunId) return;
+  var payload = decodeBillCanvas(billImageCanvas(image));
+  if (!payload) throw new Error('No bill QR found in this photo. Try a closer, sharper photo.');
+  await handleBillPayload(payload);
+}
+
+async function scanBillPdf(file, runId) {
+  var data = new Uint8Array(await file.arrayBuffer());
+  var pdfjs = await import('/vendor/pdfjs/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.mjs';
+  var documentTask = pdfjs.getDocument({ data: data, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' });
+  var pdf = await documentTask.promise;
+  var pages = Math.min(pdf.numPages || 1, 5);
+  for (var pageNumber = 1; pageNumber <= pages; pageNumber++) {
+    if (runId !== billScanRunId) return;
+    var page = await pdf.getPage(pageNumber);
+    var base = page.getViewport({ scale: 1 });
+    var scale = Math.min(2.5, 2400 / Math.max(1, base.width, base.height));
+    var viewport = page.getViewport({ scale: scale });
+    var canvas = document.getElementById('billScanCanvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    var context = canvas.getContext('2d', { willReadFrequently: true });
+    await page.render({ canvasContext: context, viewport: viewport }).promise;
+    var payload = decodeBillCanvas(canvas);
+    if (payload) { await handleBillPayload(payload); return; }
+  }
+  throw new Error('No bill QR found in this PDF (first 5 pages checked).');
+}
+
+async function scanBillFile(file) {
+  if (!file) return;
+  stopBillScanner();
+  var runId = billScanRunId;
+  billScanBusy = true;
+  billScanStatus('Scanning ' + (file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'PDF' : 'photo') + '\u2026');
+  try {
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) await scanBillPdf(file, runId);
+    else await scanBillImage(file, runId);
+  } catch (e) {
+    if (runId === billScanRunId) billScanStatus(e.message || String(e), true);
+  } finally {
+    if (runId === billScanRunId) billScanBusy = false;
+  }
+}
+
+async function startBillCamera() {
+  stopBillScanner();
+  var runId = billScanRunId;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    billScanStatus('Camera is not available here. Upload a photo/PDF instead.', true);
+    return;
+  }
+  try {
+    billScanStatus('Requesting camera permission\u2026');
+    var stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    if (runId !== billScanRunId) { stream.getTracks().forEach(function (track) { track.stop(); }); return; }
+    billScanStream = stream;
+    var video = document.getElementById('billScanVideo');
+    video.srcObject = stream;
+    video.hidden = false;
+    await video.play();
+    billScanStatus('Point the camera at the bill QR. Scanning starts automatically.');
+    billScanTimer = setInterval(async function () {
+      if (billScanBusy || !billScanStream) return;
+      billScanBusy = true;
+      try {
+        if (video.readyState >= 2 && video.videoWidth) {
+          var canvas = document.getElementById('billScanCanvas');
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          canvas.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, canvas.width, canvas.height);
+          var payload = decodeBillCanvas(canvas);
+          if (payload) { stopBillScanner(); await handleBillPayload(payload); }
+        }
+      } catch (e) {
+        billScanStatus(e.message || String(e), true);
+      } finally { billScanBusy = false; }
+    }, 450);
+  } catch (e) {
+    billScanStatus('Camera could not start: ' + (e.message || e) + '. You can upload a photo/PDF instead.', true);
+  }
+}
+
+function exchangeStat(label, value) {
+  return '<div class="stat"><b>' + esc(value == null || value === '' ? '\u2014' : value) + '</b>' + esc(label) + '</div>';
+}
+
+function billDaySummary(bill) {
+  if (!bill || bill.elapsedDays === null || bill.elapsedDays === undefined) return '';
+  var future = bill.windowStatus === 'future';
+  var elapsed = future ? 'Bill date is in ' + (bill.futureDays || 0) + ' day(s)' : 'Elapsed: <b>' + esc(bill.elapsedDays) + ' day(s) ago</b>';
+  return '<br><span class="muted">' + elapsed + ' \u2022 Remaining: <b>' + esc(bill.remainingDays) + ' day(s)</b> until bill date + 100 days'
+    + (bill.exchangeLimitDisplay ? ' \u2022 Max exchange: <b>' + esc(bill.exchangeLimitDisplay) + '</b>' : '') + '</span>';
+}
+
+function renderBillScanResult(d) {
+  var bill = d.bill || {};
+  var status = d.windowStatus || 'unavailable';
+  var statusText = status === 'active' ? 'Exchange window active' : status === 'expired' ? 'Exchange window ended' : status === 'future' ? 'Bill date is in the future' : 'Bill date unavailable';
+  var html = '<div class="exchange-status ' + esc(status) + '"><b>' + esc(statusText) + '</b><br>'
+    + (d.returnDateDisplay ? 'Return date (bill date + 100 days): <b>' + esc(d.returnDateDisplay) + '</b><br>' : '')
+    + 'Elapsed: <b>' + esc(d.elapsedDays == null ? '\u2014' : d.elapsedDays + ' day(s) ago') + '</b> \u2022 Remaining: <b>' + esc(d.remainingDays == null ? '\u2014' : d.remainingDays + ' day(s)') + '</b></div>';
+  html += '<div class="exchange-grid">'
+    + exchangeStat('Customer', bill.name || '\u2014')
+    + exchangeStat('Mobile', bill.number || '\u2014')
+    + exchangeStat('Invoice', bill.invoice || '\u2014')
+    + exchangeStat('Bill date', bill.date || '\u2014')
+    + exchangeStat('Product', bill.product || '\u2014')
+    + exchangeStat('Product amount', bill.productAmount ? 'Rs. ' + bill.productAmount : '\u2014')
+    + exchangeStat('Total bill amount', bill.amount ? 'Rs. ' + bill.amount : '\u2014')
+    + exchangeStat('Maximum exchange value (20%)', d.exchangeLimitDisplay || '\u2014')
+    + '</div>';
+  html += '<p class="muted" style="margin-top:12px;">' + esc(d.exchangeRule || 'Maximum exchange value is 20% of the purchase/bill amount') + '. Source: ' + esc(d.source === 'saved_bill' ? 'saved bill history' : 'QR snapshot') + '.</p>';
+  document.getElementById('billScanResult').innerHTML = html;
+}
+
+async function handleBillPayload(payload) {
+  billScanStatus('Reading bill data\u2026');
+  try {
+    var response = await fetch('/bills/scan', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify({ payload: payload }),
+    });
+    var data = await response.json();
+    if (!response.ok || !data.success) throw new Error(data.error || data.detail || ('HTTP ' + response.status));
+    renderBillScanResult(data);
+    billScanStatus('Bill data retrieved successfully.');
+  } catch (e) {
+    document.getElementById('billScanResult').innerHTML = '';
+    billScanStatus(e.message || String(e), true);
+  }
+}
+
+function scanBillPayload() {
+  var input = document.getElementById('billPayloadInput');
+  var payload = input ? input.value.trim() : '';
+  if (!payload) { billScanStatus('Paste the scanned QR text first.', true); return; }
+  handleBillPayload(payload);
+}
+
 /* ---------- customers tab (view / search / edit / delete / download) ---------- */
 async function refreshCustomers() {
   try {
@@ -1684,7 +1922,10 @@ async function openCustomerHistory(number) {
     var c = d.contact || {};
     var html = '<p class="muted">' + esc(c.name || 'Customer') + ' \u2022 ' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</p>';
     if (c.videoCall && c.videoCall.status) {
-      html += '<p class="muted">Video call: <b>' + esc(c.videoCall.status) + '</b>' + (c.videoCall.slot ? ' \u2022 ' + esc(c.videoCall.slot) : '') + '</p>';
+      var videoTime = c.videoCall.preferredTime || c.videoCall.slot;
+      html += '<p class="muted">Video call: <b>' + esc(c.videoCall.status) + '</b>'
+        + (c.videoCall.purposeLabel ? ' \u2022 ' + esc(c.videoCall.purposeLabel) : '')
+        + (videoTime ? ' \u2022 ' + esc(videoTime) : '') + '</p>';
     }
     if (d.shop_address) html += '<p class="muted">&#127970; ' + esc(d.shop_address) + '</p>';
     html += '<h2>Bills (' + (d.bills || []).length + ')</h2>';
@@ -1696,6 +1937,7 @@ async function openCustomerHistory(number) {
         + '<br><span class="muted">Bill date: ' + esc(billDate) + '</span>'
         + (returnDate ? '<br><span class="muted">Return date (bill date + 100 days): <b>' + esc(returnDate) + '</b></span>' : '<br><span class="muted">Return date unavailable</span>')
         + (bill.amount ? '<br><span class="muted">Amount: Rs. ' + esc(bill.amount) + '</span>' : '')
+        + billDaySummary(bill)
         + '<br><span class="muted">' + esc(bill.status || '') + ' \u2022 Recorded ' + esc(fmtTime(bill.time)) + '</span>'
         + (bill.fileLink ? '<br><a class="pdf-link" href="' + esc(/^https?:\/\//i.test(bill.fileLink) ? bill.fileLink : 'https://' + bill.fileLink) + '" target="_blank" rel="noopener">Open bill PDF</a>' : '') + '</div>';
     });

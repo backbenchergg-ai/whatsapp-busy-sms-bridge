@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.12.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.13.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -7,8 +7,8 @@
  * WhatsApp using a WhatsApp Web (QR) session (Baileys).
  *
  * v1.4.0: a BUSY request now delivers THREE stylish messages --
- *   1) BUSY's own bill-details text, wrapped in a stylish frame
- *      (date and amount are auto-bolded when detected)
+ *   1) MA MANASHA SAREE KUTHIR's bill slip with the BUSY date,
+ *      invoice number and total amount
  *   2) a UPI payment QR code with the bill amount pre-filled
  *      (UPI ID: MSMAAMANASASAREEKUTHIR.eazypay@icici). The payment
  *      description carries the customer name + invoice number when
@@ -30,8 +30,8 @@
  *   current BUSY URL keeps working unchanged. The first message is also
  *   rebuilt for BUSY's real wording ("Dear 'NAME', Please find attached
  *   'Sales Invoice' for Rs. 1.00. Regards, MMSK" + files.busy.in PDF link):
- *   a clean structured bill card (customer / date / bill no / amount /
- *   invoice PDF link / regards) instead of the raw-text frame.
+ *   a clean structured bill slip (customer / date / invoice number / total
+ *   amount / invoice PDF link / regards) instead of the raw-text frame.
  * v1.5.0: customer manager on the dashboard (Customers tab) -- view, search,
  *   rename (edit), delete, CSV download of the whole list.
  * v1.6.0: full backup & restore as a FILE. GET /customers/backup downloads
@@ -60,6 +60,10 @@
  *   suppression with heartbeats, stable chat-message identities, and animated incoming/outgoing message bullets.
  * v1.12.0: persistent Auto Reply ON/OFF control, latest-chat Replies visibility, and confirmed video-call
  *   requests with numbered time slots plus a persistent pending-video customer tag/status.
+ * Video-call booking update: after CONFIRM, ask Personal use/Business use and accept a free-text preferred
+ *   date/time; the purpose and requested time are saved with the pending request.
+ * v1.13.0: filled MA MANASHA SAREE KUTHIR PDF template with current bill values and a bill-data QR;
+ *   Dashboard Bill Exchange scanning shows elapsed/remaining days and a 20% purchase-amount exchange limit.
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -79,6 +83,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const QRCode = require('qrcode');
+const billSlip = require('./bill-slip');
 const pino = require('pino');
 const {
   default: makeWASocket,
@@ -89,7 +94,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.12.0';
+const VERSION = '1.13.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -121,6 +126,8 @@ const VIDEO_CALL_TIME_SLOTS = String(process.env.VIDEO_CALL_TIME_SLOTS || DEFAUL
   .split(',').map((slot) => slot.trim()).filter(Boolean).slice(0, 9);
 const VIDEO_CALL_SESSION_TIMEOUT_MS = Math.max(1, Number(process.env.VIDEO_CALL_SESSION_TIMEOUT_MS) || 600000);
 const VIDEO_PENDING_TAG = 'pending video';
+const VIDEO_CALL_PURPOSE_LABELS = { personal: 'Personal use', business: 'Business use' };
+const VIDEO_CALL_TIME_INPUT_MAX = 120;
 // A customer menu session becomes inactive after two minutes. The timeout is
 // configurable only to make local/integration testing practical; production
 // default remains exactly two minutes.
@@ -175,11 +182,26 @@ function styleBusyDetails(raw) {
 // 'Sales Invoice' for Rs. 1.00. Regards, MMSK \r\nfiles.busy.in/?AdXGg3Fe9"
 function parseBusyBill(raw) {
   const text = String(raw || '');
-  const bill = { amount: null, invoice: null, name: null, docType: null, date: null, fileLink: null, regards: null };
+  const bill = { amount: null, invoice: null, name: null, mobile: null, product: null, productAmount: null, docType: null, date: null, fileLink: null, regards: null };
   const clean = (s) => String(s || '').replace(/^['"\u2018\u2019]+|['"\u2018\u2019]+$/g, '').trim();
   // amount: "Rs. 1890.00" / "RS 1890" / "INR 1,890.50" / rupee-symbol 1890
-  const amt = text.match(/(?:\b(?:rs|inr)\.?\s*|\u20B9\s*)([\d][\d,]*(?:\.\d{1,2})?)/i);
+  const totalAmt =
+    text.match(/(?:total\s+amount|grand\s+total|net\s+amount|net\s+total|total\s+bill|bill\s+total|invoice\s+total|payable\s+amount|total)\s*(?:is)?\s*:?\s*(?:(?:rs|inr)\.?\s*|\u20B9\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
+  const amt = totalAmt ||
+    text.match(/(?:\b(?:rs|inr)\.?\s*|\u20B9\s*)([\d][\d,]*(?:\.\d{1,2})?)/i) ||
+    text.match(/(?:total\s+amount|grand\s+total|net\s+amount|amount)\s*(?:is)?\s*:?\s*(?:(?:rs|inr)\.?\s*|\u20B9\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
   if (amt) bill.amount = amt[1].replace(/,/g, '');
+  const productAmt = text.match(/(?:product|item|saree)\s*(?:amount|price)\s*(?:is)?\s*:?\s*(?:(?:rs|inr)\.?\s*|\u20B9\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
+  if (productAmt) bill.productAmount = productAmt[1].replace(/,/g, '');
+  const productName = text.match(/(?:product(?:\s+name)?|item(?:\s+name)?|saree)\s*:\s*([^,\r\n]+)/i);
+  if (productName) {
+    bill.product = clean(productName[1])
+      .replace(/\s+(?:https?:\/\/|files\.busy\.in)\S*.*$/i, '')
+      .split(/\s+(?:product|item)\s+(?:amount|price)\b/i)[0]
+      .trim().slice(0, 180);
+  }
+  const mobileNo = text.match(/\b(?:mobile|mobile\s*no|phone)\s*(?:no|number)?\s*[:.\-]?\s*([+]?[\d][\d \t-]{7,15})/i);
+  if (mobileNo) bill.mobile = mobileNo[1].replace(/[\s-]/g, '');
   // invoice/bill number: "Invoice No: 123", "Bill No. MSK/24-25/045", "#INV-7".
   // the match must contain at least one digit so plain words never match
   const inv =
@@ -266,31 +288,31 @@ function ensureBillReturnDate(bill) {
   return bill;
 }
 
-// v1.4.2: build the FIRST message for BUSY's real bill wording -- a clean
-// structured bill card (customer / date / bill no / amount / invoice PDF
-// link / regards). If nothing was parsed, fall back to the old stylish
-// frame around BUSY's own text (styleBusyDetails).
+// Build the FIRST customer-facing message as Ma Manasha Saree Kuthir's bill
+// slip. BUSY supplies the values; keep the slip deterministic and show only
+// fields that are actually present. If BUSY sent no recognisable bill data,
+// retain the previous stylish frame rather than inventing missing values.
 function buildBillDetails(raw, bill) {
   const text = String(raw || '').trim();
   if (!text) return text;
   if (!bill) bill = parseBusyBill(text);
-  // structured card only for real bill indicators (amount / invoice no /
-  // document type); anything else keeps the plain stylish frame
-  if (!bill.amount && !bill.invoice && !bill.docType) return styleBusyDetails(text);
+  if (!bill.amount && !bill.invoice && !bill.docType && !bill.date) return styleBusyDetails(text);
   const line = '\u2501'.repeat(18);
   const rows = [
     '\u{1F9FE} *MA MANASHA SAREE KUTHIR* \u{1F9FE}',
     line,
     '',
-    '\u{1F4C4} *NEW ' + (bill.docType ? String(bill.docType).toUpperCase() : 'BILL GENERATED') + '*',
+    '\u{1F4C4} *BILL SLIP*',
     '',
   ];
   if (bill.name) rows.push('\u{1F464} Customer: *' + bill.name + '*');
-  if (bill.date) rows.push('\u{1F4C5} Bill Date: *' + bill.date + '*');
+  if (bill.product) rows.push('\u{1F455} Product: *' + bill.product + '*');
+  if (bill.productAmount && bill.productAmount !== bill.amount) rows.push('\u{1F4B0} Product Amount: *Rs. ' + bill.productAmount + '*');
+  if (bill.date) rows.push('\u{1F4C5} Date: *' + bill.date + '*');
   const returnDate = bill.returnDate || bill.returnDateISO || calculateReturnDate(bill.date, 100).display;
   if (returnDate) rows.push('\u{1F5D3}\uFE0F Return Date: *' + returnDate + '* (Bill Date + 100 days)');
-  if (bill.invoice) rows.push('\u{1F9FE} Bill No: *' + bill.invoice + '*');
-  if (bill.amount) rows.push('\u{1F4B0} Amount: *Rs. ' + bill.amount + '*');
+  if (bill.invoice) rows.push('\u{1F9FE} Invoice Number: *' + bill.invoice + '*');
+  if (bill.amount) rows.push('\u{1F4B0} Total Amount: *Rs. ' + bill.amount + '*');
   if (bill.fileLink) rows.push('', '\u{1F517} ' + bill.fileLink);
   if (SHOP_ADDRESS) rows.push('', '\u{1F3EA} *Shop Address:* ' + SHOP_ADDRESS);
   rows.push('', line, '\u{1F48C} _Regards, ' + (bill.regards || 'MA MANASHA SAREE KUTHIR') + '_');
@@ -316,10 +338,11 @@ function buildPaymentCaption(bill) {
   const line = '\u2501'.repeat(18);
   const rows = ['\u{1F4B3} *PLEASE CLEAR YOUR BILL PAYMENT* \u{1F4B3}', ''];
   if (bill.name) rows.push('\u{1F464} Customer: *' + bill.name + '*');
+  if (bill.date) rows.push('\u{1F4C5} Date: *' + bill.date + '*');
   if (bill.docType && !bill.invoice) rows.push('\u{1F9FE} ' + bill.docType);
-  if (bill.invoice) rows.push('\u{1F9FE} Invoice: *' + bill.invoice + '*');
-  if (bill.amount) rows.push('\u{1F4B0} Amount: *Rs. ' + bill.amount + '*');
-  if (bill.name || bill.invoice || bill.amount) rows.push('');
+  if (bill.invoice) rows.push('\u{1F9FE} Invoice Number: *' + bill.invoice + '*');
+  if (bill.amount) rows.push('\u{1F4B0} Total Amount: *Rs. ' + bill.amount + '*');
+  if (bill.name || bill.date || bill.invoice || bill.amount) rows.push('');
   rows.push(
     '\u{1F4F1} Scan this QR with any UPI app',
     '(GPay \u2022 PhonePe \u2022 Paytm \u2022 BHIM)',
@@ -335,9 +358,9 @@ function buildPaymentCaption(bill) {
 
 // v1.4.0: build the UPI payment QR (PNG buffer) for a BUSY bill text.
 // Returns null when the payment QR is disabled or generation fails.
-async function buildPaymentQr(busyText) {
+async function buildPaymentQr(busyText, suppliedBill) {
   if (!PAYMENT_QR_ENABLED || !PAYMENT_UPI_ID) return null;
-  const bill = parseBusyBill(busyText);
+  const bill = suppliedBill || parseBusyBill(busyText);
   const uri = buildUpiUri(bill);
   try {
     const buffer = await QRCode.toBuffer(uri, {
@@ -768,20 +791,24 @@ function renderTemplate(template, number, raw, bill) {
   });
 }
 
-function recordBill(number, raw, status) {
+function recordBill(number, raw, status, details) {
   if (!number || !raw) return null;
-  const parsed = parseBusyBill(raw);
+  const parsed = Object.assign(parseBusyBill(raw), details || {});
   const contact = ensureContact(number) || {};
-  const amountValue = parsed.amount ? Number(String(parsed.amount).replace(/,/g, '')) : null;
+  const normalizedBill = billSlip.normalizeBill(parsed);
+  const amountValue = normalizedBill.amountValue;
   const recordedAt = nowIso();
   const returnDate = calculateReturnDate(parsed.date || recordedAt, 100);
   const entry = {
     id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
     number,
     name: parsed.name || contact.name || '',
+    mobile: parsed.mobile || number,
     invoice: parsed.invoice || '',
+    product: normalizedBill.product,
+    productAmount: normalizedBill.productAmount,
     amount: parsed.amount || '',
-    amountValue: Number.isFinite(amountValue) ? amountValue : null,
+    amountValue,
     date: parsed.date || '',
     returnDate: returnDate.display,
     returnDateISO: returnDate.iso,
@@ -795,6 +822,43 @@ function recordBill(number, raw, status) {
   if (store.bills.length > MAX_BILLS) store.bills.length = MAX_BILLS;
   persistStore();
   return entry;
+}
+
+function requestBillDetails(params) {
+  const details = {};
+  const fields = {
+    name: ['customer', 'customername', 'customer_name', 'name'],
+    invoice: ['invoice', 'invoiceno', 'invoicenumber', 'invoice_number', 'billno', 'billnumber'],
+    date: ['date', 'billdate', 'bill_date', 'invoicedate'],
+    product: ['product', 'productname', 'product_name', 'item', 'itemname', 'saree', 'sareename'],
+    productAmount: ['productamount', 'product_amount', 'itemamount', 'item_amount', 'productprice', 'sareeamount', 'sareeprice'],
+    amount: ['amount', 'totalamount', 'total_amount', 'grandtotal', 'totalbill', 'billtotal', 'netamount', 'billamount'],
+  };
+  Object.keys(fields).forEach((key) => {
+    const value = pickParam(params, fields[key]);
+    if (value !== undefined && value !== null && String(value).trim() !== '') details[key] = String(value).trim();
+  });
+  return details;
+}
+
+function decorateBillForDashboard(bill) {
+  if (!bill || typeof bill !== 'object') return bill;
+  ensureBillReturnDate(bill);
+  // History is evaluated on the scan/dashboard date, not on the bill's issue
+  // date (which would always report zero elapsed days).
+  const details = billSlip.buildExchangeDetails(bill);
+  bill.elapsedDays = details.elapsedDays;
+  bill.remainingDays = details.remainingDays;
+  bill.daysAgo = details.daysAgo;
+  bill.daysRemaining = details.daysRemaining;
+  bill.futureDays = details.futureDays || 0;
+  bill.windowActive = details.windowActive;
+  bill.windowStatus = details.windowStatus;
+  bill.exchangeLimit = details.exchangeLimit;
+  bill.maxExchangeValue = details.maxExchangeValue;
+  bill.exchangeLimitDisplay = details.exchangeLimitDisplay;
+  bill.exchangeWindowDays = details.exchangeWindowDays;
+  return bill;
 }
 
 function updateBillStatus(id, status, error) {
@@ -957,10 +1021,28 @@ function getVideoCallSlots() {
   return slots.length ? slots : DEFAULT_VIDEO_CALL_TIME_SLOTS;
 }
 
+function parseVideoCallPurpose(value) {
+  const key = String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[-_]/g, ' ').replace(/[.!?,]$/, '').trim();
+  const personal = ['1', 'personal', 'personal use', 'personal call', 'personal video call', 'ব্যক্তিগত', 'ব্যক্তিগত ব্যবহার'];
+  const business = ['2', 'business', 'business use', 'business call', 'business video call', 'ব্যবসা', 'ব্যবসায়িক', 'ব্যবসায়িক ব্যবহার'];
+  if (personal.includes(key)) return { value: 'personal', label: VIDEO_CALL_PURPOSE_LABELS.personal };
+  if (business.includes(key)) return { value: 'business', label: VIDEO_CALL_PURPOSE_LABELS.business };
+  return null;
+}
+
+function normalizeVideoCallTimeInput(value) {
+  const text = String(value || '').trim().replace(/\s+/g, ' ');
+  if (!text || text.length > VIDEO_CALL_TIME_INPUT_MAX || /^\d+$/.test(text)) return '';
+  // Accept natural date/time wording without restricting customers to the
+  // legacy fixed slots. Digits-only replies are not useful preferred times.
+  const hasTimeHint = /[\d\u09E6-\u09EF]|today|tomorrow|tonight|morning|afternoon|evening|night|noon|midnight|\b(?:am|pm)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\s+(?:week|month)|আজ|কাল|সকাল|বিকাল|বিকেল|রাত|দুপুর|মধ্যরাত|সোম|মঙ্গল|বুধ|বৃহস্প|শুক্র|শনি|রবি/i.test(text);
+  return hasTimeHint ? text : '';
+}
+
 function getActiveVideoCallState(number) {
   const contact = store.contacts[number];
   const state = contact && contact.videoCall;
-  if (!state || (state.stage !== 'awaiting_confirm' && state.stage !== 'awaiting_time')) return null;
+  if (!state || !['awaiting_confirm', 'awaiting_purpose', 'awaiting_time'].includes(state.stage)) return null;
   const updated = Date.parse(state.updatedAt || state.requestedAt || '');
   if (Number.isFinite(updated) && Date.now() - updated >= VIDEO_CALL_SESSION_TIMEOUT_MS) {
     contact.videoCall = Object.assign({}, state, {
@@ -990,51 +1072,77 @@ function setVideoCallState(number, stage, status, extra) {
 function clearActiveVideoCallFlow(number) {
   const contact = store.contacts[number];
   const state = contact && contact.videoCall;
-  if (!state || (state.stage !== 'awaiting_confirm' && state.stage !== 'awaiting_time')) return;
+  if (!state || !['awaiting_confirm', 'awaiting_purpose', 'awaiting_time'].includes(state.stage)) return;
   contact.videoCall = Object.assign({}, state, { stage: null, status: 'cancelled', updatedAt: nowIso() });
   persistStore();
 }
 
+function buildVideoCallPurposePrompt() {
+  return [
+    '*Video call purpose*',
+    '',
+    'Is this video call for *personal use* or *business use*?',
+    '1. Personal use',
+    '2. Business use',
+    '',
+    '_Reply 1 or 2. Reply CANCEL to cancel._',
+  ].join('\n');
+}
+
 function buildVideoCallTimePrompt() {
-  const slots = getVideoCallSlots();
-  const rows = ['*Select your preferred video call time:*', ''];
-  slots.forEach((slot, index) => rows.push((index + 1) + '. ' + slot));
-  rows.push('', '_Reply with a slot number (1-' + slots.length + ')._', '_Reply CANCEL to cancel._');
+  const examples = getVideoCallSlots().slice(0, 3);
+  const rows = [
+    '*Preferred date and time for your video call:*',
+    '',
+    'What date and time do you want? Reply with your preferred date and time in your own words.',
+  ];
+  if (examples.length) rows.push('', '_For example: ' + examples.join(' or ') + '._');
+  rows.push('', '_You can enter any date/time. Reply CANCEL to cancel._');
   return rows.join('\n');
 }
 
-function buildVideoCallPendingMessage(number, slot, slotNumber) {
+function buildVideoCallPendingMessage(number, slot, slotNumber, purpose) {
   const contact = ensureContact(number) || {};
+  const purposeValue = purpose && (purpose.value || purpose);
+  const purposeLabel = purpose && (purpose.label || VIDEO_CALL_PURPOSE_LABELS[purposeValue]);
   const rows = [
     '*PENDING VIDEO CALL*',
     '',
     'Dear *' + (contact.name || 'Customer') + '*,',
     'Your video call request is *pending*.',
-    'Preferred time: *' + slot + '* (slot ' + slotNumber + ').',
-    'Our team will confirm the time with you shortly.',
-    '',
-    '_Status: pending video_',
   ];
+  if (purposeLabel) rows.push('Purpose: *' + purposeLabel + '*.');
+  if (slotNumber) rows.push('Preferred time: *' + slot + '* (slot ' + slotNumber + ').');
+  else rows.push('Preferred date/time: *' + slot + '*.');
+  rows.push('Our team will confirm the time with you shortly.', '', '_Status: pending video_');
   if (SHOP_ADDRESS) rows.push('', '*Shop:* ' + SHOP_ADDRESS);
   return rows.join('\n');
 }
 
-function markVideoCallPending(number, slot, slotNumber) {
+function markVideoCallPending(number, slot, slotNumber, purpose) {
   const contact = ensureContact(number);
   if (!contact) return;
   const requestedAt = nowIso();
-  contact.videoCall = Object.assign({}, contact.videoCall || {}, {
+  const purposeValue = purpose && (purpose.value || purpose);
+  const purposeLabel = purpose && (purpose.label || VIDEO_CALL_PURPOSE_LABELS[purposeValue]);
+  const update = {
     stage: null,
     status: 'pending',
     slot,
-    slotNumber,
+    slotNumber: slotNumber || null,
+    preferredTime: slot,
     tag: VIDEO_PENDING_TAG,
     requestedAt,
     updatedAt: requestedAt,
-  });
+  };
+  if (purposeValue) {
+    update.purpose = purposeValue;
+    update.purposeLabel = purposeLabel;
+  }
+  contact.videoCall = Object.assign({}, contact.videoCall || {}, update);
   ensureVideoPendingTag(contact);
   persistStore();
-  addLog({ source: 'auto_reply', mobile: number, message: '[pending video: ' + slot + ']', status: 'video_pending' });
+  addLog({ source: 'auto_reply', mobile: number, message: '[pending video: ' + slot + (purposeLabel ? ' / ' + purposeLabel : '') + ']', status: 'video_pending' });
 }
 
 async function sendAutoReplyText(number, jid, text) {
@@ -1075,24 +1183,62 @@ async function processVideoCallMessage(number, jid, plain, state) {
       touchAutoReplySession(number, false);
       return true;
     }
+    await sendAutoReplyText(number, jid, buildVideoCallPurposePrompt());
+    setVideoCallState(number, 'awaiting_purpose', 'awaiting_purpose', {
+      purpose: null,
+      purposeLabel: '',
+      preferredTime: '',
+      slot: null,
+      slotNumber: null,
+    });
+    touchAutoReplySession(number, false);
+    return true;
+  }
+
+  if (state.stage === 'awaiting_purpose') {
+    const purpose = parseVideoCallPurpose(text);
+    if (!purpose) {
+      await sendAutoReplyText(number, jid, '*Please choose personal use or business use.*\n\n' + buildVideoCallPurposePrompt());
+      touchAutoReplySession(number, false);
+      return true;
+    }
     await sendAutoReplyText(number, jid, buildVideoCallTimePrompt());
-    setVideoCallState(number, 'awaiting_time', 'awaiting_time');
+    setVideoCallState(number, 'awaiting_time', 'awaiting_time', {
+      purpose: purpose.value,
+      purposeLabel: purpose.label,
+      preferredTime: '',
+    });
     touchAutoReplySession(number, false);
     return true;
   }
 
   if (state.stage === 'awaiting_time') {
-    const slots = getVideoCallSlots();
-    const slotNumber = /^([1-9]\d*)$/.exec(key);
-    const selectedNumber = slotNumber ? Number(slotNumber[1]) : 0;
-    if (!selectedNumber || !slots[selectedNumber - 1]) {
-      await sendAutoReplyText(number, jid, '*Please select a valid time slot.*\n\n' + buildVideoCallTimePrompt());
+    // Requests created by the older fixed-slot flow may not have a purpose.
+    // Ask for it before accepting a new preferred time rather than saving an
+    // incomplete request during deployment.
+    if (!state.purpose) {
+      await sendAutoReplyText(number, jid, buildVideoCallPurposePrompt());
+      setVideoCallState(number, 'awaiting_purpose', 'awaiting_purpose', {
+        purpose: null,
+        purposeLabel: '',
+        preferredTime: '',
+        slot: null,
+        slotNumber: null,
+      });
       touchAutoReplySession(number, false);
       return true;
     }
-    const slot = slots[selectedNumber - 1];
-    await sendAutoReplyText(number, jid, buildVideoCallPendingMessage(number, slot, selectedNumber));
-    markVideoCallPending(number, slot, selectedNumber);
+    // A free-text preferred date/time is intentional. Reject empty, overly
+    // long, digits-only, or non-time replies instead of treating them as a slot.
+    const preferredTime = normalizeVideoCallTimeInput(plain);
+    if (!preferredTime) {
+      await sendAutoReplyText(number, jid, '*Please enter your preferred date and time.*\n\n' + buildVideoCallTimePrompt());
+      touchAutoReplySession(number, false);
+      return true;
+    }
+    const purpose = state.purpose ? { value: state.purpose, label: state.purposeLabel || VIDEO_CALL_PURPOSE_LABELS[state.purpose] } : null;
+    await sendAutoReplyText(number, jid, buildVideoCallPendingMessage(number, preferredTime, null, purpose));
+    markVideoCallPending(number, preferredTime, null, purpose);
     touchAutoReplySession(number, false);
     return true;
   }
@@ -1620,7 +1766,9 @@ async function resolveDocumentBuffer(spec) {
   let buffer;
   let mime = 'application/pdf';
   let fileName = String(spec.fileName || '');
-  if (spec.url) {
+  if (spec.buffer) {
+    buffer = Buffer.from(spec.buffer);
+  } else if (spec.url) {
     const url = normalizeRemoteUrl(spec.url);
     if (!url) throw new Error('INVALID_PDF_URL');
     const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
@@ -1948,6 +2096,11 @@ async function flushQueue() {
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+// Local browser decoder assets keep QR scanning working without a CDN.
+app.get('/vendor/jsqr.js', (req, res) => res.sendFile(require.resolve('jsqr/dist/jsQR.js')));
+app.get('/vendor/pdfjs/pdf.mjs', (req, res) => res.sendFile(path.join(__dirname, 'node_modules', 'pdfjs-dist', 'legacy', 'build', 'pdf.mjs')));
+app.get('/vendor/pdfjs/pdf.worker.mjs', (req, res) => res.sendFile(path.join(__dirname, 'node_modules', 'pdfjs-dist', 'legacy', 'build', 'pdf.worker.mjs')));
+app.use('/vendor/pdfjs/standard_fonts', express.static(path.join(__dirname, 'node_modules', 'pdfjs-dist', 'standard_fonts')));
 app.use('/media', express.static(MEDIA_DIR));
 
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'dashboard.html')));
@@ -2157,10 +2310,47 @@ app.get('/customers/history', requireKey, (req, res) => {
     number,
     contact: Object.assign({}, contact, { unsubscribed: isUnsubscribed(number) }),
     messages: store.chats[number] || [],
-    bills: billsForCustomer(number).map(ensureBillReturnDate),
+    bills: billsForCustomer(number).map(decorateBillForDashboard),
     shop_address: SHOP_ADDRESS,
     auto_reply: isAutoReplyEnabled(),
   });
+});
+
+// Scan a customer-slip QR from the Dashboard. A saved bill is preferred so
+// later corrections to the bill are reflected; the self-contained QR snapshot
+// is a fallback for older/restored histories.
+app.post('/bills/scan', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  let reference;
+  try {
+    reference = billSlip.parseBillQrPayload(body.payload || body.qr || body.data);
+  } catch (_) {
+    return res.status(400).json({ success: false, error: 'INVALID_BILL_QR', detail: 'Scan a QR from an MMSK filled bill slip.' });
+  }
+  const sameNumber = (a, b) => {
+    const left = normalizeNumber(a) || String(a || '').trim();
+    const right = normalizeNumber(b) || String(b || '').trim();
+    return left && right && left.toLowerCase() === right.toLowerCase();
+  };
+  const sameInvoice = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  let saved = null;
+  if (reference.id) saved = store.bills.find((bill) => bill && String(bill.id || '') === String(reference.id)) || null;
+  if (!saved && reference.invoice) {
+    saved = store.bills.find((bill) => bill && sameInvoice(bill.invoice, reference.invoice)
+      && (!reference.number || sameNumber(bill.number || bill.mobile, reference.number))) || null;
+  }
+  if (!saved && reference.number && reference.date && reference.amount) {
+    saved = store.bills.find((bill) => bill && sameNumber(bill.number || bill.mobile, reference.number)
+      && sameInvoice(bill.date, reference.date)
+      && billSlip.amountNumber(bill.amount) === billSlip.amountNumber(reference.amount)) || null;
+  }
+  const sourceBill = saved || reference;
+  if (!saved && !billSlip.hasBillSlipData(sourceBill)) {
+    return res.status(404).json({ success: false, error: 'BILL_NOT_FOUND' });
+  }
+  const details = billSlip.buildExchangeDetails(sourceBill);
+  if (saved) decorateBillForDashboard(saved);
+  res.json(Object.assign({ success: true, source: saved ? 'saved_bill' : 'bill_qr', retrievedAt: nowIso() }, details));
 });
 
 app.post('/customers/tags', requireKey, (req, res) => {
@@ -2657,7 +2847,9 @@ app.get('/auto-reply', requireKey, (req, res) => {
     enabled: isAutoReplyEnabled(),
     session_timeout_ms: AUTO_REPLY_SESSION_TIMEOUT_MS,
     session_timeout_seconds: AUTO_REPLY_SESSION_TIMEOUT_MS / 1000,
-    video_call_slots: getVideoCallSlots(),
+    video_call_slots: getVideoCallSlots(), // optional examples; retained for API compatibility
+    video_call_time_input: 'free_text',
+    video_call_purpose_options: Object.values(VIDEO_CALL_PURPOSE_LABELS),
     video_call_session_timeout_ms: VIDEO_CALL_SESSION_TIMEOUT_MS,
     video_pending_tag: VIDEO_PENDING_TAG,
   }));
@@ -3202,18 +3394,26 @@ app.all('/send', async (req, res) => {
     }
   }
   const imageUrl = params.image || params.photo || undefined;
-  const busyBill = message ? parseBusyBill(message) : null;
+  const busyBill = message ? Object.assign(parseBusyBill(message), requestBillDetails(params)) : null;
+  if (busyBill && !busyBill.mobile) busyBill.mobile = mobile;
   const explicitDocumentUrl = params.document || params.pdf || params.file || params.document_url || params.documenturl;
   const documentBase64 = body.documentBase64 || params.documentbase64 || params.document_base64 || null;
+  // A recognisable BUSY bill is rendered on the supplied MMSK template instead
+  // of forwarding BUSY's stale PDF. Explicit Dashboard PDF uploads remain
+  // unchanged, and non-bill BUSY file links keep their old behaviour.
   const automaticDocumentUrl = source === 'busy' && busyBill && busyBill.fileLink ? busyBill.fileLink : null;
-  const documentUrl = explicitDocumentUrl || automaticDocumentUrl || null;
-  const documentSpec = (documentUrl || documentBase64) ? {
+  const shouldFillBillSlip = Boolean(source === 'busy' && busyBill && billSlip.hasBillSlipData(busyBill)
+    && (explicitDocumentUrl || automaticDocumentUrl) && !documentBase64);
+  const documentUrl = explicitDocumentUrl || (!shouldFillBillSlip ? automaticDocumentUrl : null);
+  let documentSpec = (documentUrl || documentBase64) ? {
     url: documentUrl || undefined,
     base64: documentBase64 || undefined,
     fileName: String(body.documentName || params.documentname || params.document_name || (busyBill && busyBill.invoice ? 'invoice-' + busyBill.invoice : 'bill.pdf')).slice(0, 180),
   } : null;
-  const documentPrimary = Boolean(documentSpec && !message && !imageUrl);
-  const documentCaption = String(body.documentCaption || params.documentcaption || (busyBill && busyBill.invoice ? 'Invoice: ' + busyBill.invoice : '')).slice(0, 500);
+  let documentPrimary = Boolean(documentSpec && !message && !imageUrl);
+  let documentCaption = String(body.documentCaption || params.documentcaption || (busyBill && busyBill.invoice ? 'Invoice: ' + busyBill.invoice : '')).slice(0, 500);
+  let filledBillSlip = null;
+  let billPdfError = null;
 
   if (!mobile) {
     addLog({ source, mobile: '', message: message || '', status: 'failed', error: 'MISSING_MOBILE', raw_params: rawParams });
@@ -3238,6 +3438,34 @@ app.all('/send', async (req, res) => {
     });
   }
 
+  if (busyBill) {
+    busyBill.mobile = mobile || numKey;
+    const contact = ensureContact(numKey);
+    if (!busyBill.name && contact && contact.name) busyBill.name = contact.name;
+  }
+
+  // Build the filled PDF before either the immediate-send or queued-send path.
+  // PDF generation is best-effort: a font/template problem must not suppress
+  // the existing bill card, UPI QR or thank-you message.
+  if (shouldFillBillSlip) {
+    try {
+      filledBillSlip = await billSlip.createFilledBillPdf(Object.assign({}, busyBill, { mobile: busyBill.mobile || numKey }));
+      documentSpec = { buffer: filledBillSlip.buffer, fileName: filledBillSlip.fileName };
+      documentPrimary = Boolean(documentSpec && !message && !imageUrl);
+    } catch (e) {
+      billPdfError = String((e && e.message) || e);
+      console.error('[BILL PDF] generation failed: ' + billPdfError);
+      addLog({ source: 'document', mobile: numKey, message: '[filled bill PDF]', status: 'failed', error: 'PDF_GENERATION_FAILED: ' + billPdfError });
+      // If BUSY supplied its original link, retain that as a fallback rather
+      // than losing the document entirely.
+      const fallbackDocumentUrl = explicitDocumentUrl || automaticDocumentUrl;
+      if (fallbackDocumentUrl) {
+        documentSpec = { url: fallbackDocumentUrl, fileName: String(busyBill.invoice ? 'invoice-' + busyBill.invoice : 'bill.pdf').slice(0, 180) };
+        documentPrimary = Boolean(documentSpec && !message && !imageUrl);
+      }
+    }
+  }
+
   // v1.4.0: a BUSY request delivers THREE messages --
   //   1) BUSY's own bill-details text, wrapped in a stylish frame
   //   2) a UPI payment QR (bill amount pre-filled) with a
@@ -3256,10 +3484,10 @@ app.all('/send', async (req, res) => {
   }
   let templateAfter = null;
   let payment = null;
-  if (!message && !imageUrl && !documentSpec) message = renderTemplate(DEFAULT_MESSAGE, numKey, busyText);
+  if (!message && !imageUrl && !documentSpec && !shouldFillBillSlip) message = renderTemplate(DEFAULT_MESSAGE, numKey, busyText);
   if (FORCE_DEFAULT_MESSAGE && source === 'busy') {
     if (busyText) {
-      message = buildBillDetails(busyText); // v1.4.2: structured bill card
+      message = buildBillDetails(busyText, busyBill); // v1.4.2: structured bill card
       templateAfter = renderTemplate(DEFAULT_MESSAGE, numKey, busyText);
     } else if (imageUrl || documentSpec) {
       templateAfter = renderTemplate(DEFAULT_MESSAGE, numKey, busyText); // photo/PDF-only request: template follows the attachment
@@ -3278,10 +3506,10 @@ app.all('/send', async (req, res) => {
   // the payment QR follows every BUSY bill that carries text (independent
   // of FORCE_DEFAULT_MESSAGE; turn off with PAYMENT_QR_ENABLED=false)
   if (source === 'busy' && busyText) {
-    payment = await buildPaymentQr(busyText);
+    payment = await buildPaymentQr(busyText, busyBill);
   }
   const billEntry = source === 'busy' && busyText
-    ? recordBill(numKey, busyText, state === 'connected' ? 'processing' : 'queued')
+    ? recordBill(numKey, busyText, state === 'connected' ? 'processing' : 'queued', Object.assign({}, busyBill, { mobile: busyBill.mobile || numKey }))
     : null;
 
   // connected -> send now
@@ -3356,6 +3584,8 @@ app.all('/send', async (req, res) => {
           deliveryId,
           document: documentSpec ? documentSpec.fileName : null,
           bill_id: billEntry ? billEntry.id : null,
+          filled_bill_pdf: Boolean(filledBillSlip),
+          bill_pdf_error: billPdfError || undefined,
         });
         (async () => {
           for (const kind of extras) {
@@ -3386,7 +3616,7 @@ app.all('/send', async (req, res) => {
         })().catch((e3) => console.error('[SEND] extras error: ' + (e3 && e3.message)));
         return;
       }
-      const reply = { success: true, to: target, queued: false, deliveryId, document: documentSpec ? documentSpec.fileName : null, bill_id: billEntry ? billEntry.id : null };
+      const reply = { success: true, to: target, queued: false, deliveryId, document: documentSpec ? documentSpec.fileName : null, bill_id: billEntry ? billEntry.id : null, filled_bill_pdf: Boolean(filledBillSlip), bill_pdf_error: billPdfError || undefined };
       if (source === 'busy' && !busyText && !imageUrl && !documentSpec && !selectedTemplate) {
         reply.warning = 'NO_MESSAGE_TEXT_FROM_BUSY';
         reply.note = 'Only the thank-you template was sent: the request carried no message text. In BUSY SMS Configuration add the message parameter to the gateway URL (e.g. &message=MSG using the placeholder names BUSY shows) and make sure the SMS body template is not empty.';
@@ -3431,6 +3661,8 @@ app.all('/send', async (req, res) => {
     payment_queued: Boolean(payment),
     document_queued: Boolean(documentSpec),
     bill_id: billEntry ? billEntry.id : null,
+    filled_bill_pdf: Boolean(filledBillSlip),
+    bill_pdf_error: billPdfError || undefined,
     note: 'WhatsApp is not connected yet. The message will be delivered automatically after QR login.',
   };
   if (source === 'busy' && !busyText && !imageUrl && !documentSpec && !selectedTemplate) {
