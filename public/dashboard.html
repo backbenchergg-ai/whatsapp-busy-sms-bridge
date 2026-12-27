@@ -80,6 +80,23 @@
   .replybar button { white-space:nowrap; }
   .attachlbl { background:var(--hover); border-radius:8px; padding:9px 12px; cursor:pointer; font-size:13px; color:var(--muted); white-space:nowrap; }
   .attachlbl input { display:none; }
+  .reply-composer-status { display:none; margin-top:8px; padding:7px 10px; border-radius:8px; background:rgba(0,168,132,.10); color:#00a884; font-size:12px; }
+  .reply-composer-status.active { display:block; animation:fadeIn .2s ease-out; }
+  body.light .reply-composer-status { color:#007d5c; }
+  .notification-stack { position:fixed; z-index:1000; top:16px; right:16px; width:min(360px,calc(100vw - 24px)); display:flex; flex-direction:column; gap:9px; pointer-events:none; }
+  .message-toast { pointer-events:auto; display:flex; gap:10px; align-items:flex-start; padding:12px; border:1px solid var(--input-border); border-radius:14px; background:var(--card-gradient); box-shadow:0 16px 40px rgba(0,0,0,.28); cursor:pointer; animation:toastIn .28s ease-out both; }
+  .message-toast.outgoing { border-color:rgba(83,189,235,.55); }
+  .message-toast.leaving { animation:toastOut .22s ease-in both; }
+  .toast-bullet { width:11px; height:11px; margin-top:4px; border-radius:50%; flex:0 0 auto; background:#25d366; box-shadow:0 0 0 0 rgba(37,211,102,.45); animation:bulletPulse 1.5s ease-in-out infinite; }
+  .message-toast.outgoing .toast-bullet { background:#53bdeb; box-shadow:0 0 0 0 rgba(83,189,235,.45); }
+  .toast-content { min-width:0; flex:1; }
+  .toast-title { font-size:12px; font-weight:700; }
+  .toast-text { margin-top:3px; color:var(--muted); font-size:12px; line-height:1.4; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .toast-close { margin:0; padding:0 4px; background:transparent; color:var(--muted); box-shadow:none; font-size:18px; line-height:1; }
+  .live-bullet-feed { display:grid; gap:6px; margin:12px 0; }
+  .live-bullet { display:flex; gap:8px; align-items:center; padding:7px 10px; border-radius:9px; background:var(--stat-bg); color:var(--muted); font-size:12px; cursor:pointer; animation:fadeUp .25s ease-out both; }
+  .live-bullet:hover { background:var(--hover); }
+  .live-bullet .toast-bullet { width:8px; height:8px; margin:0; }
   .empty { color:var(--muted); text-align:center; padding:40px 10px; font-size:13.5px; }
   /* broadcast */
   .bar { background:var(--list-bg); border:1px solid var(--input-border); border-radius:999px; height:14px; overflow:hidden; margin-top:8px; }
@@ -121,6 +138,8 @@
   .editor-item-preview { margin-top:6px; color:var(--muted); font-size:12px; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
   .editor-item button { margin:0; padding:6px 10px; font-size:12px; }
   .editor-card { border-color:#00a884; }
+  .menu-preview { margin-top:12px; padding:14px; border:1px solid var(--input-border); border-radius:12px; background:var(--list-bg); white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.55; }
+  .menu-preview-title { margin-bottom:8px; color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
   input:disabled { opacity:.65; cursor:not-allowed; }
   img.prev { max-width:180px; max-height:140px; border-radius:8px; display:none; margin-top:6px; }
   /* customers tab */
@@ -154,6 +173,9 @@
   @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
   @keyframes fadeIn { from { opacity:0; } to { opacity:1; } }
   @keyframes bubbleIn { from { opacity:0; transform:translateY(6px) scale(.98); } to { opacity:1; transform:translateY(0) scale(1); } }
+  @keyframes toastIn { from { opacity:0; transform:translateX(24px) scale(.97); } to { opacity:1; transform:translateX(0) scale(1); } }
+  @keyframes toastOut { from { opacity:1; transform:translateX(0); } to { opacity:0; transform:translateX(20px); } }
+  @keyframes bulletPulse { 0%,100% { box-shadow:0 0 0 0 rgba(37,211,102,.42); } 50% { box-shadow:0 0 0 6px rgba(37,211,102,0); } }
   @keyframes pulseDot { 0%,100% { box-shadow:0 0 0 0 rgba(37,211,102,.45); } 50% { box-shadow:0 0 0 7px rgba(37,211,102,0); } }
   @keyframes pulseWarn { 0%,100% { box-shadow:0 0 0 0 rgba(245,195,59,.45); } 50% { box-shadow:0 0 0 7px rgba(245,195,59,0); } }
   @keyframes qrPulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.015); } }
@@ -215,6 +237,7 @@
 </style>
 </head>
 <body>
+  <div id="notificationStack" class="notification-stack" aria-live="polite" aria-label="Message notifications"></div>
   <div class="card">
     <div class="row" style="justify-content:space-between;">
       <div>
@@ -326,7 +349,11 @@
         <h2>Customer Replies</h2>
         <button class="sec" onclick="refreshChats(true)">Refresh</button>
       </div>
-      <p class="muted">Customer je reply pathabe ekhane dekhabe &ndash; ar ekhane theke reply / photo pathate parben. Reply lekha &amp; photo auto-save hoy (refresh-eo harabe na).</p>
+      <p class="muted">Customer je reply pathabe ekhane dekhabe &ndash; ar ekhane theke reply / photo pathate parben. Incoming ও outgoing message-এর animated bullet notification dashboard-এর যে কোনো tab-এ দেখা যাবে। Reply composer-এ লিখলে ওই chat-এর general auto-reply temporarily pause থাকে।</p>
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">Live message bullets</h2><span class="muted">Incoming &amp; outgoing</span>
+      </div>
+      <div id="liveBulletFeed" class="live-bullet-feed"><div class="empty">New messages will appear here with animation.</div></div>
       <div class="chatwrap">
         <div class="chatlist" id="chatlist"><div class="empty">Ekhono kono customer message ashe nii&hellip;</div></div>
         <div class="chatbox" id="chatbox">
@@ -409,9 +436,14 @@
     <div class="card">
       <h2>Menu settings</h2>
       <label class="field-label" for="autoMenuTitle">Menu title</label>
-      <input id="autoMenuTitle" placeholder="AUTO REPLY MENU">
+      <input id="autoMenuTitle" placeholder="AUTO REPLY MENU" oninput="renderAutoReplyMenuPreview()">
       <label class="field-label" for="autoMenuInstruction">Menu instruction</label>
-      <textarea id="autoMenuInstruction" placeholder="Please reply with an option for details:"></textarea>
+      <textarea id="autoMenuInstruction" placeholder="Please reply with an option for details:" oninput="renderAutoReplyMenuPreview()"></textarea>
+      <label class="field-label" for="autoMenuMessage">Custom menu message (optional)</label>
+      <textarea id="autoMenuMessage" placeholder="Write a welcome or custom message inside the menu..." oninput="renderAutoReplyMenuPreview()"></textarea>
+      <p class="muted">This message appears inside the menu above the options. Safe variables: <b>{{customer_name}}</b>, <b>{{number}}</b>, <b>{{shop_address}}</b>. Bill history is never included in the initial menu.</p>
+      <div class="menu-preview-title">Live menu preview</div>
+      <div id="autoMenuPreview" class="menu-preview"></div>
       <button onclick="saveAutoReplyMenu()">Save menu settings</button>
       <div class="form-result" id="autoMenuResult"></div>
     </div>
@@ -886,11 +918,45 @@ function applyReplyTemplate(id) {
   replyTemplateId = id || '';
   var t = templateData.find(function (item) { return String(item.id) === String(id); });
   var ta = document.getElementById('replytext');
-  if (t && ta) ta.value = t.body || '';
+  if (t && ta) { ta.value = t.body || ''; beginReplyComposing(); }
 }
 
 /* ---------- Auto Reply Studio ---------- */
-var autoReplyData = { menuTitle:'', menuInstruction:'', options:[], templates:[] };
+var autoReplyData = { menuTitle:'', menuInstruction:'', menuMessage:'', options:[], templates:[] };
+
+function autoReplyMenuMessage(data) {
+  if (!data) return '';
+  // menuMessage is canonical, but older backups/API clients may only have an
+  // alias. Do not use || here: an explicit empty menuMessage must stay empty.
+  if (data.menuMessage !== undefined) return data.menuMessage || '';
+  if (data.custom_body !== undefined) return data.custom_body || '';
+  if (data.customBody !== undefined) return data.customBody || '';
+  if (data.menuBody !== undefined) return data.menuBody || '';
+  return '';
+}
+
+function renderAutoReplyMenuPreview() {
+  var preview = document.getElementById('autoMenuPreview');
+  if (!preview) return;
+  var title = document.getElementById('autoMenuTitle');
+  var instruction = document.getElementById('autoMenuInstruction');
+  var message = document.getElementById('autoMenuMessage');
+  var rows = [
+    title && title.value ? title.value : 'AUTO REPLY MENU',
+    instruction && instruction.value ? instruction.value : 'Please reply with an option for details:',
+  ];
+  var custom = message ? message.value : '';
+  if (custom) rows.push('', custom);
+  rows.push('');
+  var options = (autoReplyData.options || []).map(function (option) {
+    return option.id + '. *' + option.label + '*';
+  }).concat((autoReplyData.templates || []).map(function (template) {
+    return template.option + '. *' + template.label + '*';
+  }));
+  rows = rows.concat(options.length ? options : ['No options configured']);
+  rows.push('', '_Select an option to view details._');
+  preview.textContent = rows.join('\n');
+}
 
 function autoReplyFormResult(id, message, error) {
   var el = document.getElementById(id);
@@ -907,8 +973,10 @@ async function refreshAutoReply() {
     autoReplyData = d;
     document.getElementById('autoMenuTitle').value = d.menuTitle || '';
     document.getElementById('autoMenuInstruction').value = d.menuInstruction || '';
+    document.getElementById('autoMenuMessage').value = autoReplyMenuMessage(d);
     document.getElementById('autoReplyStatus').textContent = (d.enabled ? 'Auto-reply is ON' : 'Auto-reply is OFF — set AUTO_REPLY_ENABLED=true') + ' • ' + (d.options || []).length + ' default options • ' + (d.templates || []).length + ' custom options';
     renderAutoReplyLists();
+    renderAutoReplyMenuPreview();
   } catch (e) {
     document.getElementById('autoReplyStatus').textContent = 'Could not load auto-reply settings: ' + (e.message || e);
   }
@@ -923,6 +991,7 @@ function renderAutoReplyLists() {
   document.getElementById('autoReplyTemplateList').innerHTML = templates.length ? templates.map(function (template) {
     return '<div class="editor-item"><div class="editor-item-head"><span class="editor-item-title">' + esc(template.option) + '. ' + esc(template.label) + '</span><button class="sec" onclick="editAutoReplyTemplate(\'' + esc(template.id) + '\')">Edit</button></div><div class="editor-item-preview">' + esc(trunc(template.body, 220)) + '</div></div>';
   }).join('') : '<div class="empty">No custom options yet. Create one to extend the menu.</div>';
+  renderAutoReplyMenuPreview();
 }
 
 function setAutoReplyEditor(type, id, option, label, body, title) {
@@ -960,7 +1029,11 @@ async function saveAutoReplyMenu() {
   try {
     var r = await fetch('/auto-reply/menu', {
       method: 'POST', headers: Object.assign({ 'Content-Type':'application/json' }, withKey()),
-      body: JSON.stringify({ menuTitle:document.getElementById('autoMenuTitle').value, menuInstruction:document.getElementById('autoMenuInstruction').value }),
+      body: JSON.stringify({
+        menuTitle:document.getElementById('autoMenuTitle').value,
+        menuInstruction:document.getElementById('autoMenuInstruction').value,
+        menuMessage:document.getElementById('autoMenuMessage').value,
+      }),
     });
     var d = await r.json();
     if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
@@ -1003,6 +1076,205 @@ async function deleteAutoReplyTemplate() {
 
 /* ---------- chats ---------- */
 var lastMsgSig = '';
+var seenMessageKeys = new Set();
+var messageFeedInitialized = false;
+var liveMessageItems = [];
+var replyActivityChat = null;
+var replyActivityActive = false;
+var replyActivityLastSent = 0;
+
+function chatMessageIdentity(number, message) {
+  var m = message || {};
+  var direction = m.dir === 'out' ? 'out' : 'in';
+  var id = m.id || m.deliveryId;
+  if (id) return String(number) + '|' + direction + '|id:' + String(id);
+  return String(number) + '|' + direction + '|fallback:' + String(m.time || '') + '|' + String(m.text || '') + '|' + String(m.media || '') + '|' + String(m.documentName || '');
+}
+
+function chatMessagePreview(message) {
+  var m = message || {};
+  var text = String(m.text || '').trim();
+  if (!text && m.mediaKind) text = '[' + m.mediaKind + (m.documentName ? ': ' + m.documentName : '') + ']';
+  return trunc(text || (m.media ? 'Attachment' : 'Message'), 90);
+}
+
+function openLiveMessage(number) {
+  if (!number) return;
+  showTab('chats');
+  openChat(number);
+}
+
+function renderLiveMessageFeed() {
+  var box = document.getElementById('liveBulletFeed');
+  if (!box) return;
+  if (!liveMessageItems.length) {
+    box.innerHTML = '<div class="empty">New messages will appear here with animation.</div>';
+    return;
+  }
+  box.innerHTML = liveMessageItems.slice(0, 8).map(function (item) {
+    var m = item.message || {};
+    var incoming = m.dir !== 'out';
+    var label = incoming ? 'Incoming' : 'Outgoing';
+    var contact = findContact(item.number);
+    var name = contact && contact.name ? contact.name : (item.number.indexOf('lid:') === 0 ? 'Customer' : '+' + item.number);
+    return '<div class="live-bullet" role="button" tabindex="0" data-number="' + esc(item.number) + '">'
+      + '<span class="toast-bullet"></span><span><b>' + label + ' · ' + esc(name) + '</b><br>' + esc(chatMessagePreview(m)) + '</span></div>';
+  }).join('');
+  Array.prototype.forEach.call(box.querySelectorAll('.live-bullet'), function (element) {
+    var open = function () { openLiveMessage(element.getAttribute('data-number')); };
+    element.addEventListener('click', open);
+    element.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); }
+    });
+  });
+}
+
+function removeMessageToast(toast) {
+  if (!toast || toast.classList.contains('leaving')) return;
+  toast.classList.add('leaving');
+  setTimeout(function () { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 220);
+}
+
+function showMessageNotification(number, message) {
+  var stack = document.getElementById('notificationStack');
+  if (!stack) return;
+  while (stack.children.length >= 4 && stack.firstElementChild) stack.removeChild(stack.firstElementChild);
+  var m = message || {};
+  var incoming = m.dir !== 'out';
+  var contact = findContact(number);
+  var name = contact && contact.name ? contact.name : (number.indexOf('lid:') === 0 ? 'Customer' : '+' + number);
+  var toast = document.createElement('div');
+  toast.className = 'message-toast' + (incoming ? '' : ' outgoing');
+  toast.setAttribute('role', 'status');
+  var bullet = document.createElement('span');
+  bullet.className = 'toast-bullet';
+  bullet.setAttribute('aria-hidden', 'true');
+  var content = document.createElement('div');
+  content.className = 'toast-content';
+  var title = document.createElement('div');
+  title.className = 'toast-title';
+  title.textContent = (incoming ? 'Incoming · ' : 'Outgoing · ') + name;
+  var text = document.createElement('div');
+  text.className = 'toast-text';
+  text.textContent = chatMessagePreview(m);
+  content.appendChild(title);
+  content.appendChild(text);
+  var close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', 'Dismiss notification');
+  close.textContent = '×';
+  close.addEventListener('click', function (event) { event.stopPropagation(); removeMessageToast(toast); });
+  toast.appendChild(bullet);
+  toast.appendChild(content);
+  toast.appendChild(close);
+  toast.addEventListener('click', function () { removeMessageToast(toast); openLiveMessage(number); });
+  stack.appendChild(toast);
+  setTimeout(function () { removeMessageToast(toast); }, 7000);
+}
+
+function addLiveMessageItem(number, message) {
+  liveMessageItems.unshift({ number:number, message:message });
+  if (liveMessageItems.length > 8) liveMessageItems.length = 8;
+}
+
+function processChatMessages(messages) {
+  var fresh = [];
+  Object.keys(messages || {}).forEach(function (number) {
+    var list = Array.isArray(messages[number]) ? messages[number] : [];
+    list.forEach(function (message) {
+      if (!message || typeof message !== 'object') return;
+      var key = chatMessageIdentity(number, message);
+      if (seenMessageKeys.has(key)) return;
+      seenMessageKeys.add(key);
+      fresh.push({ number:number, message:message });
+    });
+  });
+  var firstLoad = !messageFeedInitialized;
+  messageFeedInitialized = true;
+  fresh.sort(function (a, b) {
+    return String(a.message.time || '').localeCompare(String(b.message.time || ''));
+  });
+  if (firstLoad) {
+    // Existing history is useful in the live feed, but should not produce a
+    // burst of toast notifications when the dashboard is first opened.
+    fresh.forEach(function (item) { addLiveMessageItem(item.number, item.message); });
+  } else {
+    fresh.forEach(function (item) {
+      addLiveMessageItem(item.number, item.message);
+      showMessageNotification(item.number, item.message);
+    });
+  }
+  // Render once per poll, rather than once per restored/historical message.
+  if (fresh.length) renderLiveMessageFeed();
+}
+
+function applyChatData(data) {
+  chatData = data && typeof data === 'object' ? data : { contacts:[], messages:{} };
+  processChatMessages(chatData.messages);
+  updateTabBadge();
+}
+
+function updateReplyComposerStatus(active) {
+  var status = document.getElementById('replyComposerStatus');
+  if (status) status.classList.toggle('active', Boolean(active));
+}
+
+function sendReplyActivity(number, active) {
+  if (!number) return Promise.resolve();
+  replyActivityChat = number;
+  replyActivityActive = Boolean(active);
+  replyActivityLastSent = Date.now();
+  updateReplyComposerStatus(replyActivityActive && replyActivityChat === selectedChat);
+  return fetch('/chats/reply-activity', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type':'application/json' }, withKey()),
+    body: JSON.stringify({ number:number, active:replyActivityActive }),
+  }).catch(function () {});
+}
+
+function beginReplyComposing() {
+  if (!selectedChat) return;
+  if (replyActivityChat !== selectedChat || !replyActivityActive) sendReplyActivity(selectedChat, true);
+  else updateReplyComposerStatus(true);
+}
+
+function endReplyComposing() {
+  if (replyActivityChat && replyActivityActive) sendReplyActivity(replyActivityChat, false);
+  else {
+    replyActivityActive = false;
+    updateReplyComposerStatus(false);
+  }
+}
+
+function refreshReplyActivity() {
+  if (!selectedChat || replyActivityChat !== selectedChat || !replyActivityActive) return;
+  var ta = document.getElementById('replytext');
+  var file = document.getElementById('replyfile');
+  var focused = ta && document.activeElement === ta;
+  var hasDraft = ta && (ta.value.trim() || (file && file.files && file.files[0]));
+  if (focused || hasDraft) {
+    // The server also expires this entry, so a closed tab cannot pause a chat
+    // forever. Refresh the heartbeat while a draft is still being composed.
+    if (Date.now() - replyActivityLastSent >= 8000) sendReplyActivity(selectedChat, true);
+  } else {
+    endReplyComposing();
+  }
+}
+
+document.addEventListener('focusin', function (event) {
+  if (event.target && event.target.id === 'replytext') beginReplyComposing();
+});
+document.addEventListener('input', function (event) {
+  if (event.target && event.target.id === 'replytext') { beginReplyComposing(); refreshReplyActivity(); }
+});
+document.addEventListener('focusout', function (event) {
+  if (event.target && event.target.id === 'replytext') setTimeout(refreshReplyActivity, 0);
+});
+document.addEventListener('change', function (event) {
+  if (event.target && event.target.id === 'replyfile') { beginReplyComposing(); refreshReplyActivity(); }
+});
+setInterval(refreshReplyActivity, 10000);
 
 function findContact(number) {
   var cs = (chatData && chatData.contacts) || [];
@@ -1029,8 +1301,9 @@ function markRead(number) {
 async function refreshChats(force) {
   try {
     var r = await fetch('/chats', { headers: withKey() });
-    chatData = await r.json();
-    updateTabBadge();
+    var d = await r.json();
+    if (r.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    applyChatData(d);
     if (selectedChat) {
       // chat khola thakle notun reply auto "read" hoye jabe
       var c = findContact(selectedChat);
@@ -1065,6 +1338,11 @@ function renderChatList() {
 }
 
 function openChat(number) {
+  if (selectedChat && selectedChat !== number) {
+    endReplyComposing();
+    replyActivityChat = null;
+    replyActivityActive = false;
+  }
   selectedChat = number;
   replyTemplateId = '';
   lastMsgSig = '';                     // force re-render
@@ -1155,8 +1433,10 @@ function renderMessages(force) {
     + '<button onclick="sendReply()">Send</button>'
     + '</div>'
     + '<div class="muted" id="replyresult"></div>'
+    + '<div id="replyComposerStatus" class="reply-composer-status" role="status">Auto-reply is paused for this chat while you compose.</div>'
     + '</div>';
   box.innerHTML = html;
+  updateReplyComposerStatus(replyActivityActive && replyActivityChat === selectedChat);
 
   // restore draft + focus + caret + file
   var ta2 = document.getElementById('replytext');
@@ -1226,6 +1506,7 @@ async function sendReply() {
       ta.value = '';
       f.value = '';
       replyTemplateId = '';
+      endReplyComposing();
       refreshChats(true);
     }
   } catch (e) {
@@ -1237,7 +1518,9 @@ async function sendReply() {
 async function refreshCustomers() {
   try {
     var r = await fetch('/chats', { headers: withKey() });
-    chatData = await r.json();
+    var d = await r.json();
+    if (r.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    applyChatData(d);
     renderCustomers();
   } catch (e) { /* retry */ }
 }
@@ -1821,9 +2104,11 @@ async function refreshReports() {
 /* ---------- master poll ---------- */
 setInterval(function () {
   refresh();
-  if (activeTab === 'logs') refreshLogs();
-  if (activeTab === 'chats') refreshChats(false);
+  // Poll chats on every tab so incoming/outgoing bullets work without leaving
+  // the current screen. The Customers tab already owns its chat request.
   if (activeTab === 'customers') refreshCustomers();
+  else refreshChats(false);
+  if (activeTab === 'logs') refreshLogs();
   if (activeTab === 'templates') refreshTemplates();
   if (activeTab === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); refreshSchedules(); }
   if (activeTab === 'reports') refreshReports();
@@ -1838,6 +2123,7 @@ setInterval(function () {
 setInterval(updateServerClock, 1000);
 updateServerClock();
 refreshTemplates();
+refreshChats(false);
 refresh();
 </script>
 </body>

@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.10.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.11.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -56,6 +56,8 @@
  *   return dates, and incoming-customer 1–4 choice-menu + bill-history auto-replies (STOP/START and opted-out customers excluded).
  * v1.10.0: persistent Auto Reply Studio (menu/default options/custom template CRUD), menu-only initial replies with
  *   details after option selection, auto-reply backup/restore, and a modern digital dashboard theme.
+ * v1.11.0: persistent custom menu body, two-minute per-customer menu sessions, per-chat Dashboard composer
+ *   suppression with heartbeats, stable chat-message identities, and animated incoming/outgoing message bullets.
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -85,7 +87,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -110,6 +112,11 @@ const PAYMENT_QR_ENABLED = String(process.env.PAYMENT_QR_ENABLED || 'true').toLo
 // incoming-message bill-history auto-reply. Set SHOP_ADDRESS to change it.
 const SHOP_ADDRESS = (process.env.SHOP_ADDRESS || 'Santipur Gobindapur Sonitala nearby Samiti ghorer samne').trim().slice(0, 300);
 const AUTO_REPLY_ENABLED = String(process.env.AUTO_REPLY_ENABLED || 'true').toLowerCase() !== 'false';
+// A customer menu session becomes inactive after two minutes. The timeout is
+// configurable only to make local/integration testing practical; production
+// default remains exactly two minutes.
+const AUTO_REPLY_SESSION_TIMEOUT_MS = Math.max(1, Number(process.env.AUTO_REPLY_SESSION_TIMEOUT_MS) || 120000);
+const REPLY_COMPOSER_TTL_MS = Math.max(1, Number(process.env.REPLY_COMPOSER_TTL_MS) || 45000);
 const AUTO_REPLY_MAX_BILLS = 10;
 const AUTO_REPLY_LOCATION = 'Santipur, Gobindapur Sonitala nearby Samiti ghorer samne';
 const AUTO_REPLY_VIDEO_CALL_RULES = 'Prepaid orders only. Minimum purchase: Rs. 3,000. Video-call facility is available for orders meeting these conditions.';
@@ -393,6 +400,9 @@ function defaultAutoReplySettings() {
   return {
     menuTitle: 'AUTO REPLY MENU',
     menuInstruction: 'Please reply with 1, 2, 3 or 4 for details:',
+    menuMessage: '',
+    menuBody: '',
+    custom_body: '',
     options: [
       { id: '1', label: 'Location', body: AUTO_REPLY_LOCATION },
       { id: '2', label: 'Video Call Rules', body: AUTO_REPLY_VIDEO_CALL_RULES },
@@ -417,6 +427,30 @@ const store = {
   templates: DEFAULT_TEMPLATE_SEED.map((template) => Object.assign({ createdAt: nowIso(), updatedAt: nowIso() }, template)),
   autoReply: defaultAutoReplySettings(),
 };
+
+// Temporary, per-customer interaction state. These maps deliberately are not
+// written to store.json: a process restart starts each menu session fresh.
+const autoReplySessions = new Map(); // number -> { lastActivityAt, menuSentAt }
+const replyComposerSessions = new Map(); // number -> expiresAt (dashboard typing heartbeat)
+const autoReplyQueues = new Map(); // number -> Promise, serializes rapid incoming messages
+let chatMessageSequence = 0;
+function makeChatMessageId() {
+  chatMessageSequence += 1;
+  return 'chat-' + Date.now().toString(36) + '-' + chatMessageSequence + '-' + Math.random().toString(36).slice(2, 6);
+}
+function ensureChatMessageIds() {
+  let changed = false;
+  Object.keys(store.chats).forEach((number) => {
+    if (!Array.isArray(store.chats[number])) return;
+    store.chats[number].forEach((message) => {
+      if (message && !message.id) {
+        message.id = makeChatMessageId();
+        changed = true;
+      }
+    });
+  });
+  return changed;
+}
 const MAX_LOGS = 500;
 const MAX_CHAT_ITEMS = 100;
 const MAX_BILLS = 1000;
@@ -460,10 +494,14 @@ try {
 } catch (e) {
   console.error('[store] load failed: ' + (e && e.message));
 }
+// Give messages saved by older versions a stable identity for dashboard
+// notifications. Existing IDs are never changed.
+const chatMessageIdsMigrated = ensureChatMessageIds();
 normalizeAutoReplySettings();
 syncDefaultTemplate();
 
 let persistTimer = null;
+if (chatMessageIdsMigrated) persistStore();
 function persistStore() {
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
@@ -487,6 +525,17 @@ function cleanAutoReplyText(value, maxLength) {
 
 function autoReplyOptionKey(value) {
   return cleanAutoReplyText(value, 40).toLowerCase();
+}
+
+function customMenuMessageValue(source) {
+  if (!source || typeof source !== 'object') return '';
+  // menuMessage is canonical. The other names are accepted only when the
+  // canonical field is absent, so an explicit empty value can clear old data.
+  if (source.menuMessage !== undefined) return source.menuMessage;
+  if (source.custom_body !== undefined) return source.custom_body;
+  if (source.customBody !== undefined) return source.customBody;
+  if (source.menuBody !== undefined) return source.menuBody;
+  return '';
 }
 
 function makeAutoReplyId() {
@@ -538,6 +587,10 @@ function normalizeAutoReplySettings() {
   store.autoReply = {
     menuTitle: cleanAutoReplyText(current.menuTitle, 100) || defaults.menuTitle,
     menuInstruction: cleanAutoReplyText(current.menuInstruction, 300) || defaults.menuInstruction,
+    menuMessage: cleanAutoReplyText(customMenuMessageValue(current), 2000),
+    // Keep the legacy aliases in sync for older API clients and backups.
+    menuBody: cleanAutoReplyText(customMenuMessageValue(current), 2000),
+    custom_body: cleanAutoReplyText(customMenuMessageValue(current), 2000),
     options,
     templates,
   };
@@ -755,12 +808,80 @@ function buildBillHistoryAutoReply(number) {
   return rows.join('\n');
 }
 
-function buildAutoReplyMenu() {
+function buildAutoReplyMenu(number) {
   const settings = store.autoReply || defaultAutoReplySettings();
-  const rows = [settings.menuTitle, settings.menuInstruction, ''];
+  const rows = [settings.menuTitle, settings.menuInstruction];
+  // The optional custom body belongs inside the menu, above the choices.
+  // Render only safe menu variables; bill history must never leak into the
+  // initial menu, even if an administrator adds {{bill_history}} here.
+  const customMessage = cleanAutoReplyText(customMenuMessageValue(settings), 2000);
+  if (customMessage) {
+    const contact = ensureContact(number) || {};
+    const menuValues = {
+      customer_name: contact.name || 'Customer',
+      number: number || '',
+      shop_address: SHOP_ADDRESS,
+    };
+    const customBody = customMessage.replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (match, key) => {
+      const normalized = key.toLowerCase().replace(/-/g, '_');
+      return Object.prototype.hasOwnProperty.call(menuValues, normalized) ? String(menuValues[normalized]) : '';
+    });
+    if (customBody) rows.push('', customBody);
+  }
+  rows.push('');
   getAutoReplyOptions().forEach((option) => rows.push(option.option + '. *' + option.label + '*'));
   rows.push('', '_Select an option to view details._');
   return rows.join('\n');
+}
+
+function getAutoReplySession(number) {
+  const session = autoReplySessions.get(number);
+  if (!session) return null;
+  if (Date.now() - Number(session.lastActivityAt || 0) >= AUTO_REPLY_SESSION_TIMEOUT_MS) {
+    autoReplySessions.delete(number);
+    return null;
+  }
+  return session;
+}
+
+function touchAutoReplySession(number, menuSent) {
+  const previous = autoReplySessions.get(number) || {};
+  const session = {
+    lastActivityAt: Date.now(),
+    menuSentAt: menuSent ? Date.now() : previous.menuSentAt || null,
+  };
+  autoReplySessions.set(number, session);
+  return session;
+}
+
+function clearAutoReplySession(number) {
+  autoReplySessions.delete(number);
+}
+
+function queueAutoReply(number, task) {
+  const previous = autoReplyQueues.get(number) || Promise.resolve();
+  const next = previous.catch(() => {}).then(task);
+  autoReplyQueues.set(number, next);
+  return next.finally(() => {
+    if (autoReplyQueues.get(number) === next) autoReplyQueues.delete(number);
+  });
+}
+
+function isReplyComposing(number) {
+  const expiresAt = Number(replyComposerSessions.get(number) || 0);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    replyComposerSessions.delete(number);
+    return false;
+  }
+  return true;
+}
+
+function setReplyComposing(number, active) {
+  if (!number) return false;
+  if (active) replyComposerSessions.set(number, Date.now() + REPLY_COMPOSER_TTL_MS);
+  else replyComposerSessions.delete(number);
+  return isReplyComposing(number);
 }
 
 function parseAutoReplyChoice(text) {
@@ -770,9 +891,9 @@ function parseAutoReplyChoice(text) {
 
 function buildAutoReplyChoice(number, choice) {
   const option = findAutoReplyOption(choice);
-  if (!option) return buildAutoReplyMenu();
+  if (!option) return buildAutoReplyMenu(number);
   const rendered = renderAutoReplyText(option.body, number, '');
-  if (!rendered) return buildAutoReplyMenu();
+  if (!rendered) return buildAutoReplyMenu(number);
   // Option 4 (or any custom template) can embed the live bill history with
   // {{bill_history}}. Other options get a compact professional detail card.
   if (/\{\{\s*bill_history\s*\}\}/i.test(option.body)) return rendered;
@@ -785,6 +906,52 @@ function buildAutoReplyChoice(number, choice) {
     '',
     '_Please reply with an option to view more details._',
   ].join('\n');
+}
+
+async function processAutoReply(number, jid, plain) {
+  if (!AUTO_REPLY_ENABLED || isUnsubscribed(number)) return;
+  if (isReplyComposing(number)) {
+    clearAutoReplySession(number);
+    console.log('[AUTO_REPLY] paused while dashboard reply is being composed -> ' + jid);
+    return;
+  }
+  try {
+    const choice = parseAutoReplyChoice(plain);
+    const option = choice ? findAutoReplyOption(choice) : null;
+    const existingSession = getAutoReplySession(number);
+    let autoReply = null;
+    let menuSent = false;
+    if (option) {
+      // An option whose variables render to an empty string falls back to the
+      // menu, so record that fact for the next ordinary message as well.
+      const renderedOption = renderAutoReplyText(option.body, number, '');
+      if (renderedOption) autoReply = buildAutoReplyChoice(number, choice);
+      else {
+        autoReply = buildAutoReplyMenu(number);
+        menuSent = true;
+      }
+    } else if (!existingSession || !existingSession.menuSentAt) {
+      autoReply = buildAutoReplyMenu(number);
+      menuSent = true;
+    } else {
+      // Keep the session alive without sending a duplicate menu.
+      touchAutoReplySession(number, false);
+      return;
+    }
+    // The heartbeat may have started while the reply was being rendered.
+    if (isReplyComposing(number)) {
+      clearAutoReplySession(number);
+      return;
+    }
+    const autoResult = await sendTracked(jid, { text: autoReply }, { source: 'auto_reply', message: autoReply });
+    const autoDeliveryId = deliveryIdFromResult(autoResult);
+    addChatMessage(number, 'out', { text: autoReply, deliveryId: autoDeliveryId, source: 'auto_reply' });
+    addLog({ source: 'auto_reply', mobile: number, message: autoReply, status: 'sent', deliveryId: autoDeliveryId });
+    touchAutoReplySession(number, menuSent);
+    console.log('[AUTO_REPLY] sent -> ' + jid);
+  } catch (e) {
+    addLog({ source: 'auto_reply', mobile: number, message: '[auto-reply]', status: 'failed', error: String((e && e.message) || e) });
+  }
 }
 
 const DELIVERY_STATUS_BY_CODE = {
@@ -892,7 +1059,10 @@ function addLog(entry) {
 
 function addChatMessage(number, dir, item) {
   if (!number) return;
+  item = item || {};
+  const messageId = item.id || item.deliveryId || makeChatMessageId();
   const msg = {
+    id: String(messageId),
     dir,                       // 'in' | 'out'
     text: item.text || '',
     media: item.media || null, // '/media/xxx.jpg' or null
@@ -908,7 +1078,10 @@ function addChatMessage(number, dir, item) {
     if (delivery && delivery.readAt) msg.readAt = delivery.readAt;
   }
   if (dir === 'in' && item.name) msg.name = item.name;
+  if (item.source) msg.source = item.source;
   if (!store.chats[number]) store.chats[number] = [];
+  const duplicate = store.chats[number].find((existing) => existing && String(existing.id || '') === String(msg.id));
+  if (duplicate) return duplicate;
   store.chats[number].push(msg);
   if (store.chats[number].length > MAX_CHAT_ITEMS) {
     store.chats[number] = store.chats[number].slice(-MAX_CHAT_ITEMS);
@@ -1122,7 +1295,7 @@ function normalizeJid(raw) {
 function normalizeNumber(raw) {
   if (!raw) return null;
   const s = String(raw).trim();
-  if (s.startsWith('lid:')) return s;
+  if (s.startsWith('lid:')) return 'lid:' + s.slice(4).split('@')[0];
   if (s.includes('@lid')) return 'lid:' + s.split('@')[0];
   const jid = normalizeJid(s);
   return jid ? jid.split('@')[0] : null;
@@ -1401,8 +1574,9 @@ async function startSock() {
           if (!text && !mediaInfo) continue;
 
           const downloaded = await downloadIncomingMedia(m, mediaInfo);
-          const key = jid.endsWith('@lid') ? 'lid:' + jid.split('@')[0] : jid.split('@')[0];
+          const key = normalizeNumber(jid) || (jid.endsWith('@lid') ? 'lid:' + jid.split('@')[0] : jid.split('@')[0]);
           addChatMessage(key, 'in', {
+            id: m.key.id ? 'wa-' + m.key.id : null,
             text,
             media: downloaded ? downloaded.media : null,
             mediaKind: mediaInfo ? mediaInfo.kind : null,
@@ -1415,6 +1589,7 @@ async function startSock() {
           // ---- STOP -> unsubscribe this customer ----
           const plain = String(text || '').trim();
           if (plain && STOP_RE.test(plain)) {
+            clearAutoReplySession(key);
             unsubscribeNumber(key, 'reply');
             try {
               const confirmationResult = await sendTracked(jid, { text: OPTOUT_CONFIRM_MESSAGE }, { source: 'optout', message: OPTOUT_CONFIRM_MESSAGE });
@@ -1430,6 +1605,7 @@ async function startSock() {
 
           // ---- START -> subscribe again ----
           if (plain && START_RE.test(plain)) {
+            clearAutoReplySession(key);
             if (resubscribeNumber(key)) {
               try {
                 const welcomeResult = await sendTracked(jid, { text: RESUB_WELCOME_MESSAGE }, { source: 'optin', message: RESUB_WELCOME_MESSAGE });
@@ -1441,25 +1617,15 @@ async function startSock() {
             continue;
           }
 
-          // General auto-reply for every other incoming customer chat. A normal
-          // message gets only the choice menu; an exact option/keyword reply gets
-          // that option's details (including live bill history for option 4).
-          // STOP/START above keep their dedicated flows, and opted-out customers
-          // are never sent another message.
+          // General auto-reply for every other incoming customer chat. A new
+          // session gets only the choice menu; an exact option/keyword gets its
+          // details. Ordinary messages inside an active two-minute session do
+          // not repeatedly send the menu. After inactivity, the next ordinary
+          // message starts a fresh session and receives the menu again.
+          // STOP/START above keep their dedicated flows. While the dashboard
+          // user is composing a reply in this chat, general auto-reply is paused.
           if (AUTO_REPLY_ENABLED && !isUnsubscribed(key)) {
-            try {
-              const choice = parseAutoReplyChoice(plain);
-              const autoReply = choice
-                ? buildAutoReplyChoice(key, choice)
-                : buildAutoReplyMenu();
-              const autoResult = await sendTracked(jid, { text: autoReply }, { source: 'auto_reply', message: autoReply });
-              const autoDeliveryId = deliveryIdFromResult(autoResult);
-              addChatMessage(key, 'out', { text: autoReply, deliveryId: autoDeliveryId, source: 'auto_reply' });
-              addLog({ source: 'auto_reply', mobile: key, message: autoReply, status: 'sent', deliveryId: autoDeliveryId });
-              console.log('[AUTO_REPLY] bill history sent -> ' + jid);
-            } catch (e) {
-              addLog({ source: 'auto_reply', mobile: key, message: '[bill history auto-reply]', status: 'failed', error: String((e && e.message) || e) });
-            }
+            await queueAutoReply(key, () => processAutoReply(key, jid, plain));
           }
 
           // mark as read so no double blue-tick surprises
@@ -1770,6 +1936,17 @@ app.post('/chats/read', requireKey, (req, res) => {
   res.json({ success: true });
 });
 
+// Dashboard reply-composer heartbeat. The browser sends this while a reply is
+// focused or being edited; the entry expires automatically if the tab closes.
+app.post('/chats/reply-activity', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const number = normalizeNumber(body.number || body.mobile || body.chat);
+  if (!number) return res.status(400).json({ success: false, error: 'MISSING_CHAT' });
+  const active = body.active === true || body.active === 'true' || body.composing === true || body.composing === 'true';
+  const composing = setReplyComposing(number, active);
+  res.json({ success: true, number, composing, expires_in_ms: composing ? REPLY_COMPOSER_TTL_MS : 0 });
+});
+
 // ---- v1.8.0: customer tags + complete available history ----
 app.get('/customers/history', requireKey, (req, res) => {
   const number = String(req.query.number || '').trim();
@@ -1833,6 +2010,8 @@ app.post('/customers/delete', requireKey, (req, res) => {
   if (store.unsub[number]) delete store.unsub[number];
   store.bills = store.bills.filter((bill) => bill && bill.number !== number);
   store.deliveries = store.deliveries.filter((delivery) => delivery && delivery.number !== number);
+  clearAutoReplySession(number);
+  setReplyComposing(number, false);
   persistStore();
   addLog({ source: 'dashboard', mobile: number, message: '[customer deleted]', status: 'deleted' });
   res.json({ success: true, number });
@@ -1888,7 +2067,7 @@ app.get('/customers/backup', requireKey, (req, res) => {
 
 // ---- v1.6.0: restore from a backup file (uploaded from the dashboard) ----
 // MERGE semantics: existing customers are never deleted. Backup data fills
-// gaps; chat messages are de-duplicated by dir|time|text.
+// gaps; chat messages are de-duplicated by stable id or dir|time|text.
 app.post('/customers/restore', requireKey, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   // v1.7.0: accepts BOTH file shapes --
@@ -1955,19 +2134,32 @@ app.post('/customers/restore', requireKey, (req, res) => {
     if (!store.chats[n]) store.chats[n] = [];
     const before = store.chats[n].length;
     const seen = new Set(store.chats[n].map((m) => (m.dir || '') + '|' + (m.time || '') + '|' + (m.text || '')));
+    const seenIds = new Set(store.chats[n].map((m) => String(m && m.id || '')).filter(Boolean));
     arr.forEach((m) => {
       if (!m || typeof m !== 'object') return;
+      const id = m.id ? String(m.id) : (m.deliveryId ? String(m.deliveryId) : '');
       const k = (m.dir || '') + '|' + (m.time || '') + '|' + (m.text || '');
-      if (seen.has(k)) return;
+      if (id && seenIds.has(id)) return;
+      if (seen.has(k)) {
+        if (id) seenIds.add(id);
+        return;
+      }
       seen.add(k);
+      if (id) seenIds.add(id);
       store.chats[n].push({
+        id: id || makeChatMessageId(),
         dir: m.dir === 'out' ? 'out' : 'in',
         text: String(m.text || ''),
         media: m.media || null,
         mediaKind: m.mediaKind || null,
         documentName: m.documentName || null,
-        deliveryId: m.deliveryId || null,
+        name: m.name || '',
+        source: m.source || '',
+        deliveryId: m.deliveryId ? String(m.deliveryId) : null,
         deliveryStatus: m.deliveryStatus || (m.deliveryId ? 'sent' : null),
+        deliveredAt: m.deliveredAt || null,
+        readAt: m.readAt || null,
+        deliveryUpdatedAt: m.deliveryUpdatedAt || null,
         time: String(m.time || ''),
       });
       messagesAdded++;
@@ -2070,6 +2262,7 @@ app.post('/customers/restore', requireKey, (req, res) => {
   const autoReplyRestored = Boolean(body.autoReply && typeof body.autoReply === 'object');
   if (autoReplyRestored) {
     store.autoReply = body.autoReply;
+    autoReplySessions.clear();
     normalizeAutoReplySettings();
   }
 
@@ -2253,16 +2446,35 @@ app.delete('/templates/:id', requireKey, deleteTemplate);
 // ---- persistent Auto Reply Studio (menu + options + custom templates) ----
 app.get('/auto-reply', requireKey, (req, res) => {
   normalizeAutoReplySettings();
-  res.json(Object.assign({ success: true, enabled: AUTO_REPLY_ENABLED }, store.autoReply));
+  res.json(Object.assign({
+    success: true,
+    enabled: AUTO_REPLY_ENABLED,
+    session_timeout_ms: AUTO_REPLY_SESSION_TIMEOUT_MS,
+    session_timeout_seconds: AUTO_REPLY_SESSION_TIMEOUT_MS / 1000,
+  }, store.autoReply));
 });
 
 app.post('/auto-reply/menu', requireKey, (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const title = cleanAutoReplyText(body.menuTitle || body.title, 100);
-  const instruction = cleanAutoReplyText(body.menuInstruction || body.instruction, 300);
+  const title = cleanAutoReplyText(
+    body.menuTitle !== undefined || body.title !== undefined ? (body.menuTitle || body.title) : store.autoReply.menuTitle,
+    100
+  );
+  const instruction = cleanAutoReplyText(
+    body.menuInstruction !== undefined || body.instruction !== undefined ? (body.menuInstruction || body.instruction) : store.autoReply.menuInstruction,
+    300
+  );
+  const hasCustomBody = body.menuMessage !== undefined || body.custom_body !== undefined
+    || body.customBody !== undefined || body.menuBody !== undefined;
+  const menuMessage = cleanAutoReplyText(
+    hasCustomBody ? customMenuMessageValue(body) : store.autoReply.menuMessage,
+    2000
+  );
   if (!title || !instruction) return res.status(400).json({ success: false, error: 'MISSING_MENU_FIELDS' });
   store.autoReply.menuTitle = title;
   store.autoReply.menuInstruction = instruction;
+  store.autoReply.menuMessage = menuMessage;
+  autoReplySessions.clear();
   normalizeAutoReplySettings();
   persistStore();
   addLog({ source: 'dashboard', mobile: '', message: '[auto-reply menu updated]', status: 'auto_reply_menu_updated' });
@@ -2280,6 +2492,7 @@ app.post('/auto-reply/options', requireKey, (req, res) => {
   option.label = label;
   option.body = text;
   option.updatedAt = nowIso();
+  autoReplySessions.clear();
   normalizeAutoReplySettings();
   persistStore();
   addLog({ source: 'dashboard', mobile: '', message: '[auto-reply option ' + id + ' updated]', status: 'auto_reply_option_updated', option: id });
@@ -2312,6 +2525,7 @@ app.post('/auto-reply/templates', requireKey, (req, res) => {
     template = { id: makeAutoReplyId(), option, label, body: text, createdAt: nowIso(), updatedAt: nowIso() };
     store.autoReply.templates.push(template);
   }
+  autoReplySessions.clear();
   normalizeAutoReplySettings();
   persistStore();
   addLog({ source: 'dashboard', mobile: '', message: '[auto-reply template ' + (existing ? 'updated' : 'created') + ': ' + label + ']', status: 'auto_reply_template_saved', templateId: template.id });
@@ -2323,6 +2537,7 @@ function deleteAutoReplyTemplate(req, res) {
   const template = store.autoReply.templates.find((item) => item.id === id);
   if (!template) return res.status(404).json({ success: false, error: 'AUTO_REPLY_TEMPLATE_NOT_FOUND' });
   store.autoReply.templates = store.autoReply.templates.filter((item) => item.id !== id);
+  autoReplySessions.clear();
   normalizeAutoReplySettings();
   persistStore();
   addLog({ source: 'dashboard', mobile: '', message: '[auto-reply template deleted: ' + template.label + ']', status: 'auto_reply_template_deleted', templateId: template.id });
@@ -2353,7 +2568,7 @@ app.post('/reply', requireKey, async (req, res) => {
   if (body.jid && String(body.jid).includes('@')) {
     jid = String(body.jid).split(',')[0].trim();
   } else if (mobileRaw.startsWith('lid:')) {
-    jid = mobileRaw.slice(4) + '@lid';
+    jid = mobileRaw.slice(4).split('@')[0] + '@lid';
   } else {
     jid = normalizeJid(mobileRaw);
   }
@@ -2397,6 +2612,9 @@ app.post('/reply', requireKey, async (req, res) => {
       deliveryId,
       source: 'dashboard',
     });
+    // A successful manual reply ends this chat's composer suppression. Other
+    // chats keep their own independent composer/session state.
+    setReplyComposing(number, false);
     return res.json({ success: true, to: jid, deliveryId, document: doc ? doc.fileName : null, templateId: selectedTemplate ? selectedTemplate.id : null });
   } catch (e) {
     addLog({ source: 'dashboard', mobile: normalizeNumber(jid), message: message || (doc ? '[PDF]' : '[photo]'), status: 'failed', error: String((e && e.message) || e) });

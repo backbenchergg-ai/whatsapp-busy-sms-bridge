@@ -1,6 +1,6 @@
 # WhatsApp ⇄ BUSY SMS Bridge
 
-Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website. **v1.8.0** adds scheduled broadcasts, WhatsApp delivery receipts, customer tags + bill history, PDF bill/document sending and dashboard analytics. **v1.9.0** adds a themed live server overview (WhatsApp active state, current time, RAM and CPU), bill-date +100-day return dates, shop address, and bill-history auto-replies for incoming customer messages. **v1.10.0** adds the persistent Auto Reply Studio, menu-only initial replies with details after option selection, auto-reply backup/restore, and a modern digital dashboard theme.
+Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website. **v1.8.0** adds scheduled broadcasts, WhatsApp delivery receipts, customer tags + bill history, PDF bill/document sending and dashboard analytics. **v1.9.0** adds a themed live server overview (WhatsApp active state, current time, RAM and CPU), bill-date +100-day return dates, shop address, and bill-history auto-replies for incoming customer messages. **v1.10.0** adds the persistent Auto Reply Studio, menu-only initial replies with details after option selection, auto-reply backup/restore, and a modern digital dashboard theme. **v1.11.0** adds a persistent custom menu body, two-minute per-customer menu sessions, per-chat Dashboard composer suppression, stable chat-message identities, and animated incoming/outgoing message bullets.
 
 BUSY thinks it is calling a normal SMS gateway. This app receives that HTTP request and delivers the message over WhatsApp through a WhatsApp Web (QR) login running on Render.
 
@@ -60,6 +60,13 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)
 - 💬 **Menu-only initially**: a normal incoming message now sends only the choice menu. Customer details are sent after an exact option/keyword reply (`1`, `2`, `3`, `4`, a custom number such as `5`, or a keyword such as `payment`). Option 4 uses `{{bill_history}}` for live bill history.
 - 🎨 **Modern digital dashboard**: wider responsive workspace, gradient cards, modern navigation, softer shadows and dark/light/system-compatible styling.
 - 🔗 **Auto Reply API**: `GET /auto-reply`, `POST /auto-reply/menu`, `POST /auto-reply/options`, `POST /auto-reply/templates`, `POST /auto-reply/templates/delete`, and `DELETE /auto-reply/templates/:id`.
+
+## What's new in v1.11.0
+
+- 🧾 **Custom menu body**: Auto Reply Studio now has an optional **Custom menu message** field with a live preview. It is saved inside the existing menu above the choices, persists in `store.json`, and is included in backup/restore. `menuMessage` is the canonical API field; `custom_body`, `customBody`, and `menuBody` are accepted as legacy aliases. An explicitly empty `menuMessage` clears the body instead of falling back to an old alias. Safe menu variables are `{{customer_name}}`, `{{number}}`, and `{{shop_address}}`; bill history remains exclusive to option/details replies.
+- ⏱️ **Two-minute menu sessions**: each customer has an independent menu session. Ordinary messages do not repeatedly duplicate an active menu; after two minutes of customer-chat inactivity, the next ordinary message sends the menu again. Exact option/keyword replies still return their details, including live bill history for option 4.
+- ✍️ **Per-chat composer suppression**: focusing or editing a Dashboard reply sends a heartbeat for only that chat. General auto-reply is paused for that chat while composing, while incoming messages remain visible and manual text/photo/PDF replies stay available. Other chats continue auto-replying, and the heartbeat expires automatically if the tab closes. A successful manual reply clears the pause.
+- 🔔 **Live message bullets**: incoming and outgoing Dashboard messages produce deduplicated animated toast bullets and a clickable live feed on the Replies tab. Notifications open the existing conversation without hiding its messages or reply controls. Stable message IDs also make backup/restore and polling deduplication reliable.
 
 ## The base messages per bill (v1.4.0)
 
@@ -136,7 +143,8 @@ _Your happiness is our priority_ 💖
 - **Editable message templates** — saved template CRUD + per-customer variable substitution in reply/broadcast/BUSY flows (v1.8.0)
 - **Live dashboard overview** — themed WhatsApp active state, current time, RAM and CPU cards (v1.9.0)
 - **Bill return dates + choice auto-reply** — bill date +100 days in history/bill cards, plus a 1–4 Location/Video Call Rules/Shop Time/Bill History menu for incoming customers (v1.9.0)
-- **Auto Reply Studio + modern theme** — persistent menu/default-option/custom-template CRUD, menu-only initial replies and a modern digital dashboard (v1.10.0)
+- **Auto Reply Studio + modern theme** — persistent menu/default-option/custom-template CRUD, custom menu body, menu-only initial replies and a modern digital dashboard (v1.10.0/v1.11.0)
+- **Live Dashboard messages** — two-minute per-chat menu sessions, per-chat composer suppression and deduplicated animated incoming/outgoing bullets (v1.11.0)
 - **PDF documents** — automatic BUSY bill PDFs plus dashboard/API PDF sending (v1.8.0)
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
@@ -207,6 +215,8 @@ Notes for BUSY:
 | `PAYMENT_QR_ENABLED` | `true` | Set `false` to stop sending the payment QR after bills (v1.4.0). |
 | `SHOP_ADDRESS` | `Santipur Gobindapur Sonitala nearby Samiti ghorer samne` | Shop address shown on the dashboard, bill cards, payment captions and auto-replies (v1.9.0). |
 | `AUTO_REPLY_ENABLED` | `true` | Send the choice menu after incoming customer messages; exact option/keyword replies return Location, Video Call Rules, Shop Time, Bill History or a custom template. Initial messages do not include details (v1.10.0). STOP/START and opted-out customers are excluded. |
+| `AUTO_REPLY_SESSION_TIMEOUT_MS` | `120000` | Per-customer menu-session inactivity timeout in milliseconds. The production default is exactly two minutes; the override is useful for integration tests (v1.11.0). |
+| `REPLY_COMPOSER_TTL_MS` | `45000` | How long a Dashboard reply-composer heartbeat keeps auto-reply paused for that one chat. It expires automatically if the browser closes (v1.11.0). |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
 | `SESSION_DIR` | `./auth` | WhatsApp session folder. |
 | `LOG_LEVEL` | `warn` | Baileys log level (`info` for more detail). |
@@ -248,13 +258,14 @@ Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact para
 | `/templates` | GET saved templates; POST `{id?, name, body}` to create/update (v1.8.0) |
 | `/templates/render` | POST `{templateId, number?, message?}` — preview per-customer variable rendering (v1.8.0) |
 | `/templates/delete` | POST `{id}` (or `DELETE /templates/:id`) — delete a template (v1.8.0) |
-| `/auto-reply` | GET persistent Auto Reply Studio settings: menu, default options and custom templates (v1.10.0) |
-| `/auto-reply/menu` | POST `{menuTitle, menuInstruction}` — edit menu settings (v1.10.0) |
+| `/auto-reply` | GET persistent Auto Reply Studio settings: menu, custom `menuMessage`, default options, custom templates and session timeout (v1.10.0/v1.11.0) |
+| `/auto-reply/menu` | POST `{menuTitle?, menuInstruction?, menuMessage?}` — edit menu settings; `custom_body`, `customBody`, and `menuBody` are legacy aliases, and an explicit empty `menuMessage` clears the custom body (v1.11.0) |
 | `/auto-reply/options` | POST `{id, label, body}` — edit default options 1–4 (v1.10.0) |
 | `/auto-reply/templates` | POST `{id?, option, label, body}` — create/edit a custom numeric or keyword auto-reply option (v1.10.0) |
 | `/auto-reply/templates/delete` | POST `{id}` (or `DELETE /auto-reply/templates/:id`) — delete a custom option (v1.10.0) |
 | `/chats` | Customer contacts + last 100 messages per chat (JSON) |
 | `/chats/read` | POST `{number}` — mark that chat as read |
+| `/chats/reply-activity` | POST `{number, active}` — per-chat Dashboard composer heartbeat; expiry releases auto-reply suppression automatically (v1.11.0) |
 | `/reply` | POST `{mobile, message?, templateId?, templateBody?, imageBase64?, imageUrl?, documentBase64?, documentUrl?, documentName?}` — reply with text/template, photo or PDF |
 | `/broadcast` | POST `{message?, templateId?, templateBody?, imageUrl?, imageBase64?, documentUrl?, documentBase64?, numbers?, tags?}` — immediate background broadcast with per-customer template variables; STOP customers are skipped |
 | `/broadcast/schedule` | POST `{message?, templateId?, templateBody?, runAt, numbers?, tags?, imageUrl?, documentUrl?}` — create a persistent scheduled broadcast (v1.8.0) |
