@@ -94,6 +94,21 @@
   .stats { display:flex; gap:10px; margin-top:8px; flex-wrap:wrap; }
   .stat { background:var(--stat-bg); border:1px solid var(--input-border); border-radius:10px; padding:8px 14px; font-size:12.5px; color:var(--muted); }
   .stat b { color:var(--text); font-size:15px; display:block; }
+  /* main dashboard system overview */
+  .system-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin-top:14px; }
+  .system-metric { position:relative; min-width:0; padding:12px; overflow:hidden; border:1px solid var(--input-border); border-radius:12px; background:linear-gradient(135deg,var(--stat-bg),var(--hover)); }
+  .system-metric::after { content:""; position:absolute; width:70px; height:70px; right:-28px; top:-28px; border-radius:50%; background:rgba(0,168,132,.12); pointer-events:none; }
+  .system-metric.active { border-color:#00a884; background:linear-gradient(135deg,#0f2e1d,#111b21); }
+  body.light .system-metric.active { background:linear-gradient(135deg,#e6fff3,#ffffff); }
+  .system-metric.offline { border-color:#f15c6d; }
+  .metric-label { color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+  .metric-value { display:block; color:var(--text); font-size:16px; line-height:1.35; margin-top:5px; word-break:break-word; }
+  .metric-sub { color:var(--muted); font-size:11px; line-height:1.45; margin-top:4px; word-break:break-word; }
+  .meter { height:6px; margin-top:8px; overflow:hidden; border-radius:999px; background:var(--input-border); }
+  .meter > span { display:block; width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#00a884,#25d366); transition:width .35s ease; }
+  .shop-profile { display:flex; gap:10px; align-items:flex-start; margin-top:12px; padding:10px 12px; border:1px solid var(--input-border); border-radius:10px; background:var(--stat-bg); }
+  .shop-profile .shop-icon { font-size:20px; line-height:1.2; }
+  .shop-profile b { display:block; margin-top:3px; font-size:12.5px; line-height:1.5; }
   img.prev { max-width:180px; max-height:140px; border-radius:8px; display:none; margin-top:6px; }
   /* customers tab */
   .custrow { display:flex; gap:10px; align-items:center; padding:9px 10px; border-bottom:1px solid var(--sep); flex-wrap:wrap; }
@@ -119,6 +134,8 @@
     .chatlist { max-height:200px; }
     .tab { font-size:12px; padding:9px 4px; }
     .custrow .clast2 { max-width:100%; }
+    .system-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .metric-value { font-size:14px; }
   }
   /* ---------- v1.7.0 animations (lightweight, GPU-friendly) ---------- */
   @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
@@ -165,6 +182,34 @@
       <div class="stat"><b id="stc">0</b>Customers</div>
       <div class="stat"><b id="stu">0</b>Unread replies</div>
       <div class="stat"><b id="stv">-</b>Version</div>
+    </div>
+    <div class="system-grid" aria-label="Server and WhatsApp overview">
+      <div class="system-metric" id="sys-active-card">
+        <div class="metric-label">&#128246; WhatsApp</div>
+        <b class="metric-value" id="sys-active">Checking</b>
+        <div class="metric-sub" id="sys-number">Not connected</div>
+      </div>
+      <div class="system-metric">
+        <div class="metric-label">&#128337; Current Time</div>
+        <b class="metric-value" id="sys-time">--</b>
+        <div class="metric-sub" id="sys-date">Server clock</div>
+      </div>
+      <div class="system-metric">
+        <div class="metric-label">&#128190; RAM</div>
+        <b class="metric-value" id="sys-ram">-</b>
+        <div class="meter"><span id="sys-ram-bar"></span></div>
+        <div class="metric-sub" id="sys-ram-sub">Memory usage</div>
+      </div>
+      <div class="system-metric">
+        <div class="metric-label">&#9881;&#65039; CPU</div>
+        <b class="metric-value" id="sys-cpu">-</b>
+        <div class="meter"><span id="sys-cpu-bar"></span></div>
+        <div class="metric-sub" id="sys-cpu-sub">Server load</div>
+      </div>
+    </div>
+    <div class="shop-profile">
+      <span class="shop-icon">&#127970;</span>
+      <div><div class="metric-label">Shop address</div><b id="shop-address">Santipur Gobindapur Sonitala nearby Samiti ghorer samne</b></div>
     </div>
     <div class="row" id="keyrow" style="margin-top:10px; display:none;">
       <input id="apikey" placeholder="API key (set hole din)" style="margin:0;">
@@ -288,7 +333,7 @@
         <h2>&#128221; Editable Message Templates</h2>
         <button onclick="newTemplate()">+ New template</button>
       </div>
-      <p class="muted">Template use reply, immediate broadcast, scheduled broadcast এবং BUSY custom template হিসেবে করা যায়। Variables: <b>{{customer_name}}</b>, <b>{{number}}</b>, <b>{{invoice}}</b>, <b>{{amount}}</b>, <b>{{date}}</b>, <b>{{doc_type}}</b>, <b>{{file_link}}</b>, <b>{{message}}</b>, <b>{{shop}}</b>. Broadcast/scheduled message-e প্রতিটি customer-এর own bill/data replace হবে। <b>Thank you / community</b> template edit করলে normal BUSY thank-you flow-ও update হবে.</p>
+      <p class="muted">Template use reply, immediate broadcast, scheduled broadcast এবং BUSY custom template হিসেবে করা যায়। Variables: <b>{{customer_name}}</b>, <b>{{number}}</b>, <b>{{invoice}}</b>, <b>{{amount}}</b>, <b>{{date}}</b>, <b>{{doc_type}}</b>, <b>{{file_link}}</b>, <b>{{message}}</b>, <b>{{shop}}</b>, <b>{{bill_date}}</b>, <b>{{return_date}}</b>, <b>{{return_date_iso}}</b>, <b>{{shop_address}}</b>. Broadcast/scheduled message-e প্রতিটি customer-এর own bill/data replace হবে। <b>Thank you / community</b> template edit করলে normal BUSY thank-you flow-ও update হবে.</p>
       <div id="templatelist"><div class="empty">Loading templates&hellip;</div></div>
     </div>
     <div class="card" id="templateEditor">
@@ -455,6 +500,17 @@ var templateData = [];
 var replyTemplateId = '';
 var keyRequired = false;
 var custSearch = '';
+var serverClockOffset = 0;
+
+function updateServerClock() {
+  var timeEl = document.getElementById('sys-time');
+  if (!timeEl) return;
+  var now = new Date(Date.now() + serverClockOffset);
+  if (isNaN(now.getTime())) return;
+  timeEl.textContent = now.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+  var dateEl = document.getElementById('sys-date');
+  if (dateEl) dateEl.textContent = now.toLocaleDateString([], { day:'2-digit', month:'short', year:'numeric' });
+}
 
 /* ---------- theme: dark / light / system (saved in browser) ---------- */
 var THEME_ORDER = ['dark', 'light', 'system'];
@@ -515,6 +571,39 @@ function esc(s) {
 function trunc(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; }
 
 /* ---------- status + QR ---------- */
+function updateSystemDashboard(s) {
+  var sys = s.system || {};
+  var ram = sys.ram || s.ram || {};
+  var active = s.active === true || s.state === 'connected';
+  var activeCard = document.getElementById('sys-active-card');
+  activeCard.classList.toggle('active', active);
+  activeCard.classList.toggle('offline', !active);
+  var stateLabels = { starting:'Starting', scanning:'QR pending', connecting:'Connecting', connected:'Active', logged_out:'Logged out' };
+  document.getElementById('sys-active').textContent = active ? 'Active' : (stateLabels[s.state] || 'Offline');
+  document.getElementById('sys-number').textContent = s.number ? '+' + s.number : 'Not connected';
+
+  var currentTime = s.current_time || sys.current_time;
+  if (currentTime) {
+    var serverDate = new Date(currentTime);
+    if (!isNaN(serverDate.getTime())) serverClockOffset = serverDate.getTime() - Date.now();
+  }
+  updateServerClock();
+
+  var usedMb = Number(ram.used_mb) || 0;
+  var totalMb = Number(ram.total_mb) || 0;
+  var ramPercent = Number(ram.percent) || 0;
+  document.getElementById('sys-ram').textContent = totalMb ? usedMb.toFixed(0) + ' / ' + totalMb.toFixed(0) + ' MB' : '-';
+  document.getElementById('sys-ram-sub').textContent = totalMb ? ramPercent.toFixed(1) + '% used' : 'Memory usage';
+  document.getElementById('sys-ram-bar').style.width = Math.max(0, Math.min(100, ramPercent)) + '%';
+
+  var cpu = Number(sys.cpu_percent != null ? sys.cpu_percent : (s.cpu || 0));
+  var load = Number(sys.cpu_load_average) || 0;
+  document.getElementById('sys-cpu').textContent = cpu.toFixed(1) + '%';
+  document.getElementById('sys-cpu-sub').textContent = 'Load avg: ' + load.toFixed(2);
+  document.getElementById('sys-cpu-bar').style.width = Math.max(0, Math.min(100, cpu)) + '%';
+  document.getElementById('shop-address').textContent = s.shop_address || 'Santipur Gobindapur Sonitala nearby Samiti ghorer samne';
+}
+
 async function refresh() {
   try {
     var r = await fetch('/qr');
@@ -540,6 +629,7 @@ async function refresh() {
     document.getElementById('stc').textContent = s.customers != null ? s.customers : '-';
     document.getElementById('stu').textContent = s.unread != null ? s.unread : '-';
     document.getElementById('stv').textContent = s.version || '-';
+    updateSystemDashboard(s);
   } catch (e) {}
 }
 
@@ -1009,11 +1099,17 @@ async function openCustomerHistory(number) {
     if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
     var c = d.contact || {};
     var html = '<p class="muted">' + esc(c.name || 'Customer') + ' \u2022 ' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</p>';
+    if (d.shop_address) html += '<p class="muted">&#127970; ' + esc(d.shop_address) + '</p>';
     html += '<h2>Bills (' + (d.bills || []).length + ')</h2>';
     if (!d.bills || !d.bills.length) html += '<div class="muted">No parsed BUSY bill yet.</div>';
     (d.bills || []).forEach(function (bill) {
-      html += '<div class="history-bill"><b>' + esc(bill.invoice || bill.docType || 'Bill') + '</b> \u2022 ' + esc(bill.date || fmtTime(bill.time))
-        + (bill.amount ? ' \u2022 Rs. ' + esc(bill.amount) : '') + '<br><span class="muted">' + esc(bill.status || '') + ' \u2022 ' + esc(fmtTime(bill.time)) + '</span>'
+      var billDate = bill.date || fmtTime(bill.time);
+      var returnDate = bill.returnDate || bill.returnDateISO || '';
+      html += '<div class="history-bill"><b>' + esc(bill.invoice || bill.docType || 'Bill') + '</b>'
+        + '<br><span class="muted">Bill date: ' + esc(billDate) + '</span>'
+        + (returnDate ? '<br><span class="muted">Return date (bill date + 100 days): <b>' + esc(returnDate) + '</b></span>' : '<br><span class="muted">Return date unavailable</span>')
+        + (bill.amount ? '<br><span class="muted">Amount: Rs. ' + esc(bill.amount) + '</span>' : '')
+        + '<br><span class="muted">' + esc(bill.status || '') + ' \u2022 Recorded ' + esc(fmtTime(bill.time)) + '</span>'
         + (bill.fileLink ? '<br><a class="pdf-link" href="' + esc(/^https?:\/\//i.test(bill.fileLink) ? bill.fileLink : 'https://' + bill.fileLink) + '" target="_blank" rel="noopener">Open bill PDF</a>' : '') + '</div>';
     });
     html += '<h2 style="margin-top:14px;">Chat messages (' + (d.messages || []).length + ')</h2>';
@@ -1527,6 +1623,8 @@ setInterval(function () {
   d.setSeconds(0, 0);
   input.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 })();
+setInterval(updateServerClock, 1000);
+updateServerClock();
 refreshTemplates();
 refresh();
 </script>
