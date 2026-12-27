@@ -824,6 +824,16 @@ function recordBill(number, raw, status, details) {
   return entry;
 }
 
+function mergeBillData(base, overrides) {
+  const result = Object.assign({}, base || {});
+  const fields = ['id', 'invoice', 'date', 'name', 'number', 'mobile', 'product', 'productAmount', 'amount'];
+  fields.forEach((key) => {
+    const value = overrides && overrides[key];
+    if (value !== undefined && value !== null && String(value).trim() !== '') result[key] = value;
+  });
+  return result;
+}
+
 function requestBillDetails(params) {
   const details = {};
   const fields = {
@@ -2316,16 +2326,35 @@ app.get('/customers/history', requireKey, (req, res) => {
   });
 });
 
-// Scan a customer-slip QR from the Dashboard. A saved bill is preferred so
-// later corrections to the bill are reflected; the self-contained QR snapshot
-// is a fallback for older/restored histories.
-app.post('/bills/scan', requireKey, (req, res) => {
+// Scan a legacy customer-slip QR or read values from an uploaded BUSY PDF.
+// QR scans retain the saved-bill preference; PDF uploads use their current
+// values first and use a matching saved bill only for missing fields.
+app.post('/bills/scan', requireKey, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const pdfText = body.pdfText || body.billText || '';
+  const pdfInput = body.pdfBase64 || body.pdf || '';
+  const isPdf = Boolean(pdfText || pdfInput);
   let reference;
+  let source = 'bill_qr';
   try {
-    reference = billSlip.parseBillQrPayload(body.payload || body.qr || body.data);
+    if (pdfText) {
+      reference = billSlip.parseBusyBillText(pdfText);
+      source = 'pdf';
+    } else if (pdfInput) {
+      reference = await billSlip.billFromPdf(pdfInput);
+      source = 'pdf';
+    } else {
+      reference = billSlip.parseBillQrPayload(body.payload || body.qr || body.data);
+    }
+    if (source === 'pdf' && !billSlip.hasBillSlipData(reference) && !reference.name && !reference.number) {
+      return res.status(400).json({ success: false, error: 'INVALID_BILL_PDF', detail: 'No readable bill values found in this PDF.' });
+    }
   } catch (_) {
-    return res.status(400).json({ success: false, error: 'INVALID_BILL_QR', detail: 'Scan a QR from an MMSK filled bill slip.' });
+    return res.status(400).json({
+      success: false,
+      error: isPdf ? 'INVALID_BILL_PDF' : 'INVALID_BILL_QR',
+      detail: isPdf ? 'Upload a PDF with readable BUSY bill text.' : 'Scan a QR from an MMSK filled bill slip.',
+    });
   }
   const sameNumber = (a, b) => {
     const left = normalizeNumber(a) || String(a || '').trim();
@@ -2344,13 +2373,20 @@ app.post('/bills/scan', requireKey, (req, res) => {
       && sameInvoice(bill.date, reference.date)
       && billSlip.amountNumber(bill.amount) === billSlip.amountNumber(reference.amount)) || null;
   }
-  const sourceBill = saved || reference;
-  if (!saved && !billSlip.hasBillSlipData(sourceBill)) {
+  const sourceBill = source === 'pdf'
+    ? (saved ? billSlip.normalizeBill(mergeBillData(saved, reference)) : reference)
+    : (saved || reference);
+  const hasSourceBillData = billSlip.hasBillSlipData(sourceBill);
+  if (!hasSourceBillData && (source !== 'pdf' || (!sourceBill.name && !sourceBill.number))) {
     return res.status(404).json({ success: false, error: 'BILL_NOT_FOUND' });
   }
   const details = billSlip.buildExchangeDetails(sourceBill);
-  if (saved) decorateBillForDashboard(saved);
-  res.json(Object.assign({ success: true, source: saved ? 'saved_bill' : 'bill_qr', retrievedAt: nowIso() }, details));
+  if (saved && source !== 'pdf') decorateBillForDashboard(saved);
+  res.json(Object.assign({
+    success: true,
+    source: saved && source !== 'pdf' ? 'saved_bill' : source,
+    retrievedAt: nowIso(),
+  }, details));
 });
 
 app.post('/customers/tags', requireKey, (req, res) => {
@@ -3394,7 +3430,9 @@ app.all('/send', async (req, res) => {
     }
   }
   const imageUrl = params.image || params.photo || undefined;
-  const busyBill = message ? Object.assign(parseBusyBill(message), requestBillDetails(params)) : null;
+  const requestedBillDetails = requestBillDetails(params);
+  let busyBill = (message || Object.keys(requestedBillDetails).length)
+    ? Object.assign(parseBusyBill(message || ''), requestedBillDetails) : null;
   if (busyBill && !busyBill.mobile) busyBill.mobile = mobile;
   const explicitDocumentUrl = params.document || params.pdf || params.file || params.document_url || params.documenturl;
   const documentBase64 = body.documentBase64 || params.documentbase64 || params.document_base64 || null;
@@ -3402,8 +3440,8 @@ app.all('/send', async (req, res) => {
   // of forwarding BUSY's stale PDF. Explicit Dashboard PDF uploads remain
   // unchanged, and non-bill BUSY file links keep their old behaviour.
   const automaticDocumentUrl = source === 'busy' && busyBill && busyBill.fileLink ? busyBill.fileLink : null;
-  const shouldFillBillSlip = Boolean(source === 'busy' && busyBill && billSlip.hasBillSlipData(busyBill)
-    && (explicitDocumentUrl || automaticDocumentUrl) && !documentBase64);
+  const hasBillAttachment = Boolean(explicitDocumentUrl || automaticDocumentUrl || (source === 'busy' && documentBase64));
+  let shouldFillBillSlip = Boolean(source === 'busy' && busyBill && billSlip.hasBillSlipData(busyBill) && hasBillAttachment);
   const documentUrl = explicitDocumentUrl || (!shouldFillBillSlip ? automaticDocumentUrl : null);
   let documentSpec = (documentUrl || documentBase64) ? {
     url: documentUrl || undefined,
@@ -3414,6 +3452,7 @@ app.all('/send', async (req, res) => {
   let documentCaption = String(body.documentCaption || params.documentcaption || (busyBill && busyBill.invoice ? 'Invoice: ' + busyBill.invoice : '')).slice(0, 500);
   let filledBillSlip = null;
   let billPdfError = null;
+  let sourceDocumentBuffer = null;
 
   if (!mobile) {
     addLog({ source, mobile: '', message: message || '', status: 'failed', error: 'MISSING_MOBILE', raw_params: rawParams });
@@ -3444,6 +3483,42 @@ app.all('/send', async (req, res) => {
     if (!busyBill.name && contact && contact.name) busyBill.name = contact.name;
   }
 
+  // Read an attached BUSY PDF before rendering the replacement slip. PDF
+  // values win only when present; message/parameter values fill any blanks.
+  // Extraction is best-effort so a stale or unavailable link cannot suppress
+  // the existing bill card, payment QR, template, or original PDF fallback.
+  if (source === 'busy' && hasBillAttachment) {
+    const sourceSpec = documentBase64 ? {
+      base64: documentBase64,
+      fileName: String(body.documentName || params.documentname || params.document_name || 'bill.pdf'),
+    } : {
+      url: explicitDocumentUrl || automaticDocumentUrl,
+      fileName: String(busyBill && busyBill.invoice ? 'invoice-' + busyBill.invoice : 'bill.pdf'),
+    };
+    try {
+      const resolvedSource = await resolveDocumentBuffer(sourceSpec);
+      sourceDocumentBuffer = resolvedSource.buffer;
+      const pdfBill = await billSlip.billFromPdf(resolvedSource.buffer);
+      if (documentSpec) documentSpec = Object.assign({}, documentSpec, { buffer: resolvedSource.buffer });
+      if (busyBill) {
+        busyBill = mergeBillData(busyBill, pdfBill);
+        if (pdfBill.number) busyBill.mobile = pdfBill.number;
+      } else if (billSlip.hasBillSlipData(pdfBill) || pdfBill.name || pdfBill.number) {
+        busyBill = Object.assign({}, pdfBill, { mobile: pdfBill.number || mobile || numKey });
+      }
+      if (busyBill) {
+        if (!busyBill.mobile) busyBill.mobile = mobile || numKey;
+        if (!busyBill.name) {
+          const contact = ensureContact(numKey);
+          if (contact && contact.name) busyBill.name = contact.name;
+        }
+      }
+    } catch (e) {
+      console.warn('[BILL PDF] source extraction failed; using available BUSY values: ' + String((e && e.message) || e));
+    }
+  }
+  shouldFillBillSlip = Boolean(source === 'busy' && busyBill && billSlip.hasBillSlipData(busyBill) && hasBillAttachment);
+
   // Build the filled PDF before either the immediate-send or queued-send path.
   // PDF generation is best-effort: a font/template problem must not suppress
   // the existing bill card, UPI QR or thank-you message.
@@ -3459,8 +3534,12 @@ app.all('/send', async (req, res) => {
       // If BUSY supplied its original link, retain that as a fallback rather
       // than losing the document entirely.
       const fallbackDocumentUrl = explicitDocumentUrl || automaticDocumentUrl;
-      if (fallbackDocumentUrl) {
-        documentSpec = { url: fallbackDocumentUrl, fileName: String(busyBill.invoice ? 'invoice-' + busyBill.invoice : 'bill.pdf').slice(0, 180) };
+      const fallbackFileName = String(busyBill.invoice ? 'invoice-' + busyBill.invoice : 'bill.pdf').slice(0, 180);
+      if (sourceDocumentBuffer) {
+        documentSpec = { buffer: sourceDocumentBuffer, fileName: fallbackFileName };
+        documentPrimary = Boolean(documentSpec && !message && !imageUrl);
+      } else if (fallbackDocumentUrl) {
+        documentSpec = { url: fallbackDocumentUrl, fileName: fallbackFileName };
         documentPrimary = Boolean(documentSpec && !message && !imageUrl);
       }
     }

@@ -417,7 +417,7 @@
   <div id="pane-exchange" class="hidden">
     <div class="card">
       <h2>&#129535; Scan customer bill QR</h2>
-      <p class="muted">Customer-er filled bill slip-e <b>BILL DATA QR</b> scan korun. Camera diye printed slip scan korte paren, ba photo/PDF upload korte paren. Dashboard-e bill details, elapsed days, remaining days ar exchange limit dekha jabe.</p>
+      <p class="muted">Legacy <b>BILL DATA QR</b> scan korun, ba photo/PDF upload korun. New filled slips-e invoice-er <b>Code128 barcode</b> thake; PDF upload-e current bill values direct-e pawa jabe. Dashboard-e bill details, elapsed days, remaining days ar exchange limit dekha jabe.</p>
       <div class="row bill-scan-actions">
         <button onclick="startBillCamera()">&#128247; Start camera</button>
         <button class="sec" onclick="stopBillScanner()">Stop camera</button>
@@ -1704,6 +1704,30 @@ async function scanBillImage(file, runId) {
   await handleBillPayload(payload);
 }
 
+async function billPdfText(pdf) {
+  var pages = [];
+  var count = Math.min(pdf.numPages || 1, 5);
+  for (var pageNumber = 1; pageNumber <= count; pageNumber++) {
+    var page = await pdf.getPage(pageNumber);
+    var content = await page.getTextContent();
+    var items = content.items.filter(function (item) {
+      return item && typeof item.str === 'string' && item.str.trim();
+    }).map(function (item) {
+      return { text: item.str, x: item.transform ? item.transform[4] : 0, y: item.transform ? item.transform[5] : 0 };
+    }).sort(function (a, b) { return Math.abs(b.y - a.y) > 2 ? b.y - a.y : a.x - b.x; });
+    var lines = [];
+    items.forEach(function (item) {
+      var line = lines[lines.length - 1];
+      if (line && Math.abs(line.y - item.y) <= 2) line.items.push(item);
+      else lines.push({ y: item.y, items: [item] });
+    });
+    pages.push(lines.map(function (line) {
+      return line.items.sort(function (a, b) { return a.x - b.x; }).map(function (item) { return item.text; }).join(' ').replace(/\s+/g, ' ').trim();
+    }).filter(Boolean).join('\n'));
+  }
+  return pages.join('\n');
+}
+
 async function scanBillPdf(file, runId) {
   var data = new Uint8Array(await file.arrayBuffer());
   var pdfjs = await import('/vendor/pdfjs/pdf.mjs');
@@ -1711,21 +1735,31 @@ async function scanBillPdf(file, runId) {
   var documentTask = pdfjs.getDocument({ data: data, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' });
   var pdf = await documentTask.promise;
   var pages = Math.min(pdf.numPages || 1, 5);
+  var qrError = null;
   for (var pageNumber = 1; pageNumber <= pages; pageNumber++) {
     if (runId !== billScanRunId) return;
-    var page = await pdf.getPage(pageNumber);
-    var base = page.getViewport({ scale: 1 });
-    var scale = Math.min(2.5, 2400 / Math.max(1, base.width, base.height));
-    var viewport = page.getViewport({ scale: scale });
-    var canvas = document.getElementById('billScanCanvas');
-    canvas.width = Math.max(1, Math.floor(viewport.width));
-    canvas.height = Math.max(1, Math.floor(viewport.height));
-    var context = canvas.getContext('2d', { willReadFrequently: true });
-    await page.render({ canvasContext: context, viewport: viewport }).promise;
-    var payload = decodeBillCanvas(canvas);
-    if (payload) { await handleBillPayload(payload); return; }
+    try {
+      var page = await pdf.getPage(pageNumber);
+      var base = page.getViewport({ scale: 1 });
+      var scale = Math.min(2.5, 2400 / Math.max(1, base.width, base.height));
+      var viewport = page.getViewport({ scale: scale });
+      var canvas = document.getElementById('billScanCanvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      var context = canvas.getContext('2d', { willReadFrequently: true });
+      await page.render({ canvasContext: context, viewport: viewport }).promise;
+      var payload = decodeBillCanvas(canvas);
+      if (payload) { await handleBillPayload(payload); return; }
+    } catch (e) { qrError = e; }
   }
-  throw new Error('No bill QR found in this PDF (first 5 pages checked).');
+  // New slips contain a linear Code128 barcode rather than a bill-data QR.
+  // Their printable values are still available as PDF text, so use that path
+  // after the legacy QR attempt instead of requiring a second barcode scanner.
+  try {
+    var text = await billPdfText(pdf);
+    if (text.trim() && await handleBillPdfText(text)) return;
+  } catch (e) { qrError = qrError || e; }
+  throw new Error(qrError && qrError.message ? qrError.message : 'No bill QR or readable bill values found in this PDF (first 5 pages checked).');
 }
 
 async function scanBillFile(file) {
@@ -1811,7 +1845,7 @@ function renderBillScanResult(d) {
     + exchangeStat('Total bill amount', bill.amount ? 'Rs. ' + bill.amount : '\u2014')
     + exchangeStat('Maximum exchange value (20%)', d.exchangeLimitDisplay || '\u2014')
     + '</div>';
-  html += '<p class="muted" style="margin-top:12px;">' + esc(d.exchangeRule || 'Maximum exchange value is 20% of the purchase/bill amount') + '. Source: ' + esc(d.source === 'saved_bill' ? 'saved bill history' : 'QR snapshot') + '.</p>';
+  html += '<p class="muted" style="margin-top:12px;">' + esc(d.exchangeRule || 'Maximum exchange value is 20% of the purchase/bill amount') + '. Source: ' + esc(d.source === 'saved_bill' ? 'saved bill history' : d.source === 'pdf' ? 'PDF upload' : 'QR snapshot') + '.</p>';
   document.getElementById('billScanResult').innerHTML = html;
 }
 
@@ -1830,6 +1864,26 @@ async function handleBillPayload(payload) {
   } catch (e) {
     document.getElementById('billScanResult').innerHTML = '';
     billScanStatus(e.message || String(e), true);
+  }
+}
+
+async function handleBillPdfText(text) {
+  billScanStatus('Reading bill PDF values\u2026');
+  try {
+    var response = await fetch('/bills/scan', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify({ pdfText: text }),
+    });
+    var data = await response.json();
+    if (!response.ok || !data.success) throw new Error(data.error || data.detail || ('HTTP ' + response.status));
+    renderBillScanResult(data);
+    billScanStatus('Bill values retrieved successfully from PDF.');
+    return true;
+  } catch (e) {
+    document.getElementById('billScanResult').innerHTML = '';
+    billScanStatus(e.message || String(e), true);
+    return false;
   }
 }
 

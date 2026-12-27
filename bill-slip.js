@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * MA MANASHA SAREE KUTHIR filled bill slips, bill-data QR codes and the
+ * MA MANASHA SAREE KUTHIR filled bill slips, legacy bill-data QR payloads and
  * exchange-window calculations. Kept separate from index.js so the PDF and
  * date rules can be tested without opening a WhatsApp session.
  */
 const fs = require('fs');
 const path = require('path');
-const QRCode = require('qrcode');
+const bwip = require('bwip-js');
 const fontkit = require('fontkit');
 const {
   PDFDocument,
@@ -22,10 +22,118 @@ const ROOT = __dirname;
 const TEMPLATE_PATH = path.join(ROOT, 'templates', 'bill-slip-template.pdf');
 const BENGALI_FONT_PATH = path.join(ROOT, 'assets', 'fonts', 'NotoSansBengali-Regular.ttf');
 const LATIN_FONT_PATH = path.join(ROOT, 'assets', 'fonts', 'DejaVuSans.ttf');
+const LATIN_BOLD_FONT_PATH = path.join(ROOT, 'assets', 'fonts', 'DejaVuSans-Bold.ttf');
+const MONO_FONT_PATH = path.join(ROOT, 'assets', 'fonts', 'DejaVuSansMono.ttf');
+const MONO_BOLD_FONT_PATH = path.join(ROOT, 'assets', 'fonts', 'DejaVuSansMono-Bold.ttf');
 const QR_PREFIX = 'MMSK-BILL:v1:';
 const EXCHANGE_PERCENT = 20;
 const EXCHANGE_WINDOW_DAYS = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Read values from the text of a BUSY bill PDF, not only from message
+// parameters. This also lets the Dashboard use the same parser for uploads.
+async function extractBillPdfText(input, options) {
+  const opts = options || {};
+  let bytes;
+  if (Buffer.isBuffer(input) || input instanceof Uint8Array) bytes = Buffer.from(input);
+  else if (input && Buffer.isBuffer(input.buffer)) bytes = Buffer.from(input.buffer);
+  else if (typeof input === 'string') {
+    const value = input.trim();
+    const dataUrl = /^data:[^,]*;base64,([\s\S]+)$/i.exec(value);
+    bytes = Buffer.from(dataUrl ? dataUrl[1] : value, 'base64');
+  } else throw new Error('INVALID_PDF');
+  const header = bytes.indexOf(Buffer.from('%PDF-'));
+  if (bytes.length < 8 || header < 0 || header > 1023) throw new Error('INVALID_PDF');
+  if (header > 0) bytes = bytes.subarray(header);
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const document = await pdfjs.getDocument({
+    data: new Uint8Array(bytes), disableWorker: true, isEvalSupported: false,
+  }).promise;
+  const pages = [];
+  const pageCount = Math.min(document.numPages || 1, opts.maxPages || 5);
+  for (let number = 1; number <= pageCount; number += 1) {
+    const page = await document.getPage(number);
+    const content = await page.getTextContent();
+    // Group glyphs/words by their PDF baseline. BUSY often puts several
+    // labels and values on one printed line, but puts product rows on their
+    // own line; preserving that distinction makes the parser reliable.
+    const items = content.items.filter((item) => item && typeof item.str === 'string' && item.str.trim())
+      .map((item) => ({ text: item.str, x: item.transform ? item.transform[4] : 0, y: item.transform ? item.transform[5] : 0 }))
+      .sort((a, b) => Math.abs(b.y - a.y) > 2 ? b.y - a.y : a.x - b.x);
+    const lines = [];
+    items.forEach((item) => {
+      const line = lines[lines.length - 1];
+      if (line && Math.abs(line.y - item.y) <= 2) line.items.push(item);
+      else lines.push({ y: item.y, items: [item] });
+    });
+    pages.push(lines.map((line) => line.items.sort((a, b) => a.x - b.x)
+      .map((item) => item.text).join(' ').replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n'));
+  }
+  await document.destroy();
+  return pages.join('\n');
+}
+
+function parseBusyBillText(text) {
+  const source = String(text || '').replace(/\r/g, '').slice(0, 20000);
+  const lines = source.split('\n');
+  const flat = source.replace(/\s+/g, ' ').trim();
+  const first = (regex) => {
+    const match = flat.match(regex);
+    return match && match[1] ? clean(match[1], 180) : '';
+  };
+
+  // These expressions also handle BUSY's single-line message wording. PDF
+  // extraction normally supplies one labelled field per line, while BUSY may
+  // put the invoice, date, product and amounts on the same line.
+  const invoice = first(/(?:invoice|bill)\s*(?:no|number|num)?\.?\s*[:.\-]?\s*#?\s*([A-Za-z0-9][A-Za-z0-9/_.-]*\d[A-Za-z0-9/_.-]*)/i);
+  const date = first(/(?:dated?|date)\s*[:\-]?\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i);
+  let name = first(/\bDear\s+'([^']+)'/i) || first(/\bDear\s+([^,\n]{2,60}),/i);
+  if (!name) {
+    for (const line of lines) {
+      const match = line.match(/(?:customer|party|buyer)(?:\s+name)?\s*[:\-]\s*([^|\n]{2,120}?)(?=\s+(?:invoice|date|mobile|phone|contact|product|item|amount|total|grand|net)\b|$)/i);
+      if (match) { name = clean(match[1], 120); break; }
+    }
+  }
+  name = name.replace(/^[_]+$|[_]+$/g, '').trim();
+  const mobile = first(/\b(?:mobile|phone|contact)(?:\s*(?:no|number))?\s*[:.\-]?\s*(\+?\d[\d\s-]{7,16}\d)/i);
+  let product = first(/(?:product|item|saree)(?:\s+name)?\s*:\s*([^,\r\n]+)/i);
+  if (product) {
+    product = product.replace(/\s+(?:https?:\/\/|files\.busy\.in)\S*.*$/i, '')
+      .split(/\s+(?:product|item)\s+(?:amount|price)\b/i)[0].trim();
+  }
+  let productAmount = first(/(?:product|item|saree)\s*(?:amount|price)\s*(?:is)?\s*[:\-]?\s*(?:(?:rs|inr)\.?\s*|₹\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
+  let total = first(/(?:total\s+amount|grand\s+total|net\s+amount|net\s+total|total\s+bill|bill\s+total|invoice\s+total|payable\s+amount|total)\s*(?:is)?\s*:?\s*(?:(?:rs|inr)\.?\s*|₹\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
+
+  // In the supplied layout the product row is "Sarre ₹ ______" directly
+  // below the PRODUCT NAME / AMOUNT headings. Read that row without
+  // mistaking the header for a value.
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    if (!/product\s+name/i.test(lines[i]) || !/amount/i.test(lines[i])) continue;
+    let rowIndex = i + 1;
+    while (rowIndex < lines.length && !lines[rowIndex].trim()) rowIndex += 1;
+    if (rowIndex >= lines.length) break;
+    const row = lines[rowIndex];
+    const rowProduct = row.match(/^\s*([^₹\d][^₹]{1,119}?)(?:\s+₹|\s+(?:rs\.?|inr)\b|$)/i);
+    if (rowProduct && !/^product\s+name/i.test(rowProduct[1])) product = clean(rowProduct[1], 180);
+    const rowAmount = row.match(/(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i)
+      || row.match(/(?:^|\s)([\d,]+\.\d{1,2})\s*$/);
+    if (rowAmount) productAmount = rowAmount[1];
+    break;
+  }
+  if (!total) total = first(/(?:^|\s)amount\s*(?:is)?\s*[:\-]?\s*(?:(?:rs|inr)\.?\s*|₹\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i);
+  const money = (value) => clean(String(value || '')
+    .replace(/^(?:rs\.?|inr|₹)\s*/i, '')
+    .replace(/^[_]+|[_]+$/g, '')
+    .replace(/[_\s]+$/g, ''), 180);
+  return normalizeBill({
+    invoice, date, name, number: mobile.replace(/[\s-]/g, ''),
+    product: product || undefined, amount: money(total), productAmount: money(productAmount),
+  });
+}
+
+async function billFromPdf(input, options) {
+  return parseBusyBillText(await extractBillPdfText(input, options));
+}
 
 function clean(value, max) {
   const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
@@ -345,43 +453,47 @@ async function createFilledBillPdf(input, options) {
   pdf.registerFontkit(fontkit);
   const fonts = {
     latin: await pdf.embedFont(fs.readFileSync(opts.latinFontPath || LATIN_FONT_PATH), { subset: false }),
+    latinBold: await pdf.embedFont(fs.readFileSync(opts.latinBoldFontPath || LATIN_BOLD_FONT_PATH), { subset: false }),
+    mono: await pdf.embedFont(fs.readFileSync(opts.monoFontPath || MONO_FONT_PATH), { subset: false }),
+    monoBold: await pdf.embedFont(fs.readFileSync(opts.monoBoldFontPath || MONO_BOLD_FONT_PATH), { subset: false }),
     bengali: await pdf.embedFont(fs.readFileSync(opts.bengaliFontPath || BENGALI_FONT_PATH), { subset: false }),
   };
   const page = pdf.getPage(0);
   const ink = rgb(0, 0, 0);
-  const draw = (text, x, top, size, maxWidth, align) => drawUnicodeText(page, text, {
-    fonts, x, top, size: size || 10, maxWidth: maxWidth || 0, align: align || 'left', color: ink,
+  const fontsWithLatin = (font) => font ? Object.assign({}, fonts, { latin: font }) : fonts;
+  const drawBaseline = (text, x, topBaseline, size, maxWidth, align, font) => drawUnicodeText(page, text, {
+    fonts: fontsWithLatin(font), x, baseline: page.getHeight() - topBaseline,
+    size: size || 10, maxWidth: maxWidth || 0, align: align || 'left', color: ink,
   });
 
-  // Values occupy the blank areas of the supplied template. The static shop
-  // name, labels, Bengali branding and thank-you text remain untouched.
-  // The template's full "Invoice Number:" label extends to x=150;
-  // keep the value clear of it rather than overlapping the label.
-  draw(bill.invoice, 160, 169, 10, 187);
-  draw(bill.date, 140, 191, 10, 207);
-  draw(bill.name, 140, 213, 10, 207);
-  draw(bill.number, 140, 235, 10, 207);
-  draw(bill.product, 36, 318, 12, 165);
-  draw(bill.productAmount, 235, 318, 12, 107);
-  draw(bill.amount, 221, 381, 14, 120);
+  // Coordinates are copied from the supplied original PDF (top-left origin).
+  // The static shop name, labels, Bengali branding and thank-you text remain
+  // untouched; only the variable fields and the old barcode are regenerated.
+  drawBaseline(bill.invoice, 347.130, 181.0958, 12.9782, 220, 'right', fonts.monoBold);
+  drawBaseline(bill.date, 347.135, 202.9590, 12.9782, 220, 'right', fonts.mono);
+  drawBaseline(bill.name || '__________________', 206.495, 224.8222, 12.9782, 140.631, 'left', fonts.mono);
+  drawBaseline(bill.number || '__________________', 206.495, 246.6854, 12.9782, 140.631, 'left', fonts.mono);
+  drawBaseline(bill.product, 34.887, 330.9590, 14.1429, 170, 'left', fonts.latinBold);
+  drawBaseline(bill.productAmount ? '₹ ' + bill.productAmount : '₹ ____________', 216.212, 331.2472, 14.9748, 126.208, 'left', fonts.monoBold);
+  drawBaseline(bill.amount ? '₹ ' + bill.amount : '₹ ____________', 200.940, 396.0384, 16.6387, 140.231, 'left', fonts.monoBold);
 
-  const qrPayload = makeBillQrPayload(Object.assign({}, bill, { id: bill.id }));
-  const qrPng = await QRCode.toBuffer(qrPayload, {
-    type: 'png', width: 720, margin: 2, errorCorrectionLevel: 'M',
-    color: { dark: '#000000', light: '#ffffff' },
+  // The original linear barcode carries the invoice/reference, not the old
+  // self-contained QR payload. bwip-js emits an opaque white PNG with a quiet
+  // zone; the 420x80 test image has almost the original rectangle's aspect.
+  const barcodeSource = clean(bill.invoice || bill.id || 'MMSK-BILL', 80);
+  const barcodeText = /^[\x20-\x7E]+$/.test(barcodeSource) ? barcodeSource : 'MMSK-BILL';
+  const barcodePng = await bwip.toBuffer({
+    bcid: 'code128', text: barcodeText, scaleX: 2, scaleY: 2, height: 14,
+    includetext: false, backgroundcolor: 'ffffff', paddingwidth: 5, paddingheight: 0,
   });
-  const qrImage = await pdf.embedPng(qrPng);
-  const qrSize = opts.qrSize || 150;
-  const qrX = opts.qrX || 405;
-  const qrTop = opts.qrTop || 480;
-  const qrY = page.getHeight() - qrTop - qrSize;
-  page.drawRectangle({
-    x: qrX - 6, y: qrY - 6, width: qrSize + 12, height: qrSize + 12,
-    color: rgb(1, 1, 1), borderColor: ink, borderWidth: 0.8,
-  });
-  page.drawImage(qrImage, { x: qrX, y: qrY, width: qrSize, height: qrSize });
-  draw('BILL DATA QR', qrX, qrTop - 20, 10, qrSize + 12);
-  draw('Scan for bill + exchange details', qrX, qrTop + qrSize + 12, 8, 205);
+  const barcodeImage = await pdf.embedPng(barcodePng);
+  const barcodeRect = opts.barcodeRect || {
+    x: 49.1892, top: 496.8759, width: 278.9391, height: 54.2394,
+  };
+  const barcodeY = page.getHeight() - barcodeRect.top - barcodeRect.height;
+  page.drawRectangle({ x: barcodeRect.x, y: barcodeY, width: barcodeRect.width, height: barcodeRect.height, color: rgb(1, 1, 1) });
+  page.drawImage(barcodeImage, { x: barcodeRect.x, y: barcodeY, width: barcodeRect.width, height: barcodeRect.height });
+  drawBaseline('*' + barcodeText + '*', 188.66, 568.2632, 12.4790, 250, 'center', fonts.monoBold);
 
   pdf.setTitle('MA MANASHA SAREE KUTHIR - Bill Slip');
   pdf.setAuthor('MA MANASHA SAREE KUTHIR');
@@ -392,7 +504,9 @@ async function createFilledBillPdf(input, options) {
   return {
     buffer,
     fileName: 'MMSK-' + safeInvoice + '.pdf',
-    qrPayload,
+    barcodeText,
+    barcode: { bcid: 'code128', x: barcodeRect.x, top: barcodeRect.top, width: barcodeRect.width, height: barcodeRect.height },
+    qrPayload: null,
     bill,
   };
 }
@@ -413,5 +527,8 @@ module.exports = {
   calculateBillWindow,
   calculateExchangeLimit,
   buildExchangeDetails,
+  extractBillPdfText,
+  parseBusyBillText,
+  billFromPdf,
   createFilledBillPdf,
 };
