@@ -22,7 +22,11 @@ services:
       - key: SHOP_ADDRESS
         value: "Santipur Gobindapur Sonitala nearby Samiti ghorer samne"
       - key: AUTO_REPLY_ENABLED
-        value: "true"        # incoming customer chats receive bill history + bill date +100 days
+        value: "true"        # menu-first incoming replies; exact options return details
+      - key: AUTO_REPLY_SESSION_TIMEOUT_MS
+        value: "120000"      # two-minute per-customer menu session
+      - key: REPLY_COMPOSER_TTL_MS
+        value: "45000"       # per-chat Dashboard composer heartbeat expiry
     # For 24/7 session persistence on a paid plan, add a disk:
     # disks:
     #   - name: wa-session
