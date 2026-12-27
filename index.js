@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.9.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.10.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -54,6 +54,8 @@
  *   without losing their existing contacts, chats or STOP entries.
  * v1.9.0: themed main-dashboard RAM/CPU/current-time/active cards, persistent shop address, bill-date +100-day
  *   return dates, and incoming-customer 1–4 choice-menu + bill-history auto-replies (STOP/START and opted-out customers excluded).
+ * v1.10.0: persistent Auto Reply Studio (menu/default options/custom template CRUD), menu-only initial replies with
+ *   details after option selection, auto-reply backup/restore, and a modern digital dashboard theme.
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -83,7 +85,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -387,6 +389,20 @@ const DEFAULT_TEMPLATE_SEED = [
   { id: 'offer_update', name: 'Offer update', body: 'Hello {{customer_name}}, new arrivals and offers are waiting for you at {{shop}}. Reply STOP to unsubscribe.' },
 ];
 
+function defaultAutoReplySettings() {
+  return {
+    menuTitle: 'AUTO REPLY MENU',
+    menuInstruction: 'Please reply with 1, 2, 3 or 4 for details:',
+    options: [
+      { id: '1', label: 'Location', body: AUTO_REPLY_LOCATION },
+      { id: '2', label: 'Video Call Rules', body: AUTO_REPLY_VIDEO_CALL_RULES },
+      { id: '3', label: 'Shop Time', body: AUTO_REPLY_SHOP_TIME },
+      { id: '4', label: 'Bill History', body: '{{bill_history}}' },
+    ],
+    templates: [],
+  };
+}
+
 // activity store (survives process restarts via store.json; wiped on Render redeploy)
 // v1.8.0 adds bill history, customer tags, WhatsApp delivery receipts and
 // persistent scheduled broadcasts. Older store.json files are migrated below.
@@ -399,6 +415,7 @@ const store = {
   deliveries: [],
   schedules: [],
   templates: DEFAULT_TEMPLATE_SEED.map((template) => Object.assign({ createdAt: nowIso(), updatedAt: nowIso() }, template)),
+  autoReply: defaultAutoReplySettings(),
 };
 const MAX_LOGS = 500;
 const MAX_CHAT_ITEMS = 100;
@@ -406,6 +423,7 @@ const MAX_BILLS = 1000;
 const MAX_DELIVERIES = 1500;
 const MAX_SCHEDULES = 200;
 const MAX_TEMPLATES = 100;
+const MAX_AUTO_REPLY_TEMPLATES = 50;
 
 let broadcastJob = null; // { id, startedAt, total, sent, failed, done, results }
 let schedulerTimer = null;
@@ -424,6 +442,7 @@ try {
       store.deliveries = Array.isArray(loaded.deliveries) ? loaded.deliveries : [];
       store.schedules = Array.isArray(loaded.schedules) ? loaded.schedules : [];
       store.templates = Array.isArray(loaded.templates) ? loaded.templates : store.templates;
+      if (loaded.autoReply && typeof loaded.autoReply === 'object') store.autoReply = loaded.autoReply;
       store.bills.forEach(ensureBillReturnDate);
       // Contacts created by older versions did not have a tags field.
       Object.keys(store.contacts).forEach((number) => {
@@ -441,6 +460,7 @@ try {
 } catch (e) {
   console.error('[store] load failed: ' + (e && e.message));
 }
+normalizeAutoReplySettings();
 syncDefaultTemplate();
 
 let persistTimer = null;
@@ -458,6 +478,126 @@ function persistStore() {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+// ---- persistent auto-reply editor settings ----
+function cleanAutoReplyText(value, maxLength) {
+  return String(value == null ? '' : value).trim().slice(0, maxLength);
+}
+
+function autoReplyOptionKey(value) {
+  return cleanAutoReplyText(value, 40).toLowerCase();
+}
+
+function makeAutoReplyId() {
+  return 'ar-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function normalizeAutoReplySettings() {
+  const defaults = defaultAutoReplySettings();
+  const current = store.autoReply && typeof store.autoReply === 'object' ? store.autoReply : {};
+  const savedOptions = Array.isArray(current.options) ? current.options : [];
+  const options = defaults.options.map((fallback) => {
+    const saved = savedOptions.find((option) => option && String(option.id) === fallback.id);
+    return {
+      id: fallback.id,
+      label: cleanAutoReplyText(saved && saved.label, 80) || fallback.label,
+      body: cleanAutoReplyText(saved && saved.body, 5000) || fallback.body,
+    };
+  });
+  const usedOptions = new Set(options.map((option) => autoReplyOptionKey(option.id)));
+  const templateIds = new Set();
+  const templates = [];
+  const savedTemplates = Array.isArray(current.templates) ? current.templates : [];
+  let nextOption = 5;
+  savedTemplates.forEach((template) => {
+    if (!template || typeof template !== 'object' || templates.length >= MAX_AUTO_REPLY_TEMPLATES) return;
+    const label = cleanAutoReplyText(template.label || template.name, 80);
+    const body = cleanAutoReplyText(template.body, 5000);
+    if (!label || !body) return;
+    let option = cleanAutoReplyText(template.option || template.trigger, 40);
+    if (!option) {
+      while (usedOptions.has(String(nextOption))) nextOption++;
+      option = String(nextOption++);
+    }
+    const key = autoReplyOptionKey(option);
+    if (!key || usedOptions.has(key)) return;
+    let id = cleanAutoReplyText(template.id, 80) || makeAutoReplyId();
+    if (templateIds.has(id)) id = makeAutoReplyId();
+    templateIds.add(id);
+    usedOptions.add(key);
+    templates.push({
+      id,
+      option,
+      label,
+      body,
+      createdAt: String(template.createdAt || nowIso()).slice(0, 50),
+      updatedAt: String(template.updatedAt || nowIso()).slice(0, 50),
+    });
+  });
+  store.autoReply = {
+    menuTitle: cleanAutoReplyText(current.menuTitle, 100) || defaults.menuTitle,
+    menuInstruction: cleanAutoReplyText(current.menuInstruction, 300) || defaults.menuInstruction,
+    options,
+    templates,
+  };
+}
+
+function getAutoReplyOptions() {
+  const settings = store.autoReply || defaultAutoReplySettings();
+  return (settings.options || []).map((option) => ({
+    id: option.id,
+    option: option.id,
+    label: option.label,
+    body: option.body,
+    custom: false,
+  })).concat((settings.templates || []).map((template) => ({
+    id: template.id,
+    option: template.option,
+    label: template.label,
+    body: template.body,
+    custom: true,
+  })));
+}
+
+function findAutoReplyOption(choice) {
+  const key = autoReplyOptionKey(choice);
+  if (!key) return null;
+  const settings = store.autoReply || defaultAutoReplySettings();
+  const option = (settings.options || []).find((item) => autoReplyOptionKey(item.id) === key);
+  if (option) return { id: option.id, option: option.id, label: option.label, body: option.body, custom: false };
+  const template = (settings.templates || []).find((item) => autoReplyOptionKey(item.option) === key);
+  return template ? { id: template.id, option: template.option, label: template.label, body: template.body, custom: true } : null;
+}
+
+function nextAutoReplyOption() {
+  const used = new Set(getAutoReplyOptions().map((option) => autoReplyOptionKey(option.option)));
+  let number = 5;
+  while (used.has(String(number))) number++;
+  return String(number);
+}
+
+function renderAutoReplyText(body, number, raw) {
+  const contact = ensureContact(number) || {};
+  const optionBody = (id) => {
+    const option = (store.autoReply.options || []).find((item) => item.id === id);
+    return option ? option.body : '';
+  };
+  const values = {
+    bill_history: () => buildBillHistoryAutoReply(number),
+    shop_address: () => SHOP_ADDRESS,
+    customer_name: () => contact.name || 'Customer',
+    number: () => number || '',
+    message: () => String(raw || ''),
+    location: () => optionBody('1'),
+    video_call_rules: () => optionBody('2'),
+    shop_time: () => optionBody('3'),
+  };
+  return String(body || '').replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (match, key) => {
+    const normalized = key.toLowerCase().replace(/-/g, '_');
+    if (!Object.prototype.hasOwnProperty.call(values, normalized)) return '';
+    return String(values[normalized]() || '');
+  });
 }
 
 // ---- v1.8.0: customer tags, bill history and delivery receipts ----
@@ -616,44 +756,34 @@ function buildBillHistoryAutoReply(number) {
 }
 
 function buildAutoReplyMenu() {
-  return [
-    '*AUTO REPLY MENU*',
-    'Please reply with 1, 2, 3 or 4 for details:',
-    '',
-    '1. *Location*',
-    AUTO_REPLY_LOCATION,
-    '',
-    '2. *Video Call Rules*',
-    AUTO_REPLY_VIDEO_CALL_RULES,
-    '',
-    '3. *Shop Time*',
-    AUTO_REPLY_SHOP_TIME,
-    '',
-    '4. *Bill History*',
-    'Reply 4 to view your saved bill history.',
-  ].join('\n');
+  const settings = store.autoReply || defaultAutoReplySettings();
+  const rows = [settings.menuTitle, settings.menuInstruction, ''];
+  getAutoReplyOptions().forEach((option) => rows.push(option.option + '. *' + option.label + '*'));
+  rows.push('', '_Select an option to view details._');
+  return rows.join('\n');
 }
 
 function parseAutoReplyChoice(text) {
-  const match = String(text || '').trim().match(/^([1-4])(?:\s*[!.,])?$/);
-  return match ? match[1] : null;
+  const clean = String(text || '').trim().replace(/\s*[!.,]$/, '').trim();
+  return clean && clean.length <= 40 ? clean : null;
 }
 
 function buildAutoReplyChoice(number, choice) {
-  if (choice === '4') return buildBillHistoryAutoReply(number);
-  const details = {
-    '1': ['*1. Location*', AUTO_REPLY_LOCATION],
-    '2': ['*2. Video Call Rules*', AUTO_REPLY_VIDEO_CALL_RULES],
-    '3': ['*3. Shop Time*', AUTO_REPLY_SHOP_TIME],
-  };
-  const selected = details[choice];
-  if (!selected) return buildAutoReplyMenu();
+  const option = findAutoReplyOption(choice);
+  if (!option) return buildAutoReplyMenu();
+  const rendered = renderAutoReplyText(option.body, number, '');
+  if (!rendered) return buildAutoReplyMenu();
+  // Option 4 (or any custom template) can embed the live bill history with
+  // {{bill_history}}. Other options get a compact professional detail card.
+  if (/\{\{\s*bill_history\s*\}\}/i.test(option.body)) return rendered;
+  const settings = store.autoReply || defaultAutoReplySettings();
   return [
-    '*AUTO REPLY MENU*',
+    settings.menuTitle,
     '',
-    ...selected,
+    '*' + option.option + '. ' + option.label + '*',
+    rendered,
     '',
-    '_Please reply 1, 2, 3 or 4 for more details._',
+    '_Please reply with an option to view more details._',
   ].join('\n');
 }
 
@@ -1312,15 +1442,16 @@ async function startSock() {
           }
 
           // General auto-reply for every other incoming customer chat. A normal
-          // message gets both the choice menu and bill history; an exact 1/2/3/4
-          // reply gets only that option's details. STOP/START above keep their
-          // dedicated flows, and opted-out customers are never sent another message.
+          // message gets only the choice menu; an exact option/keyword reply gets
+          // that option's details (including live bill history for option 4).
+          // STOP/START above keep their dedicated flows, and opted-out customers
+          // are never sent another message.
           if (AUTO_REPLY_ENABLED && !isUnsubscribed(key)) {
             try {
               const choice = parseAutoReplyChoice(plain);
               const autoReply = choice
                 ? buildAutoReplyChoice(key, choice)
-                : buildAutoReplyMenu() + '\n\n' + buildBillHistoryAutoReply(key);
+                : buildAutoReplyMenu();
               const autoResult = await sendTracked(jid, { text: autoReply }, { source: 'auto_reply', message: autoReply });
               const autoDeliveryId = deliveryIdFromResult(autoResult);
               addChatMessage(key, 'out', { text: autoReply, deliveryId: autoDeliveryId, source: 'auto_reply' });
@@ -1747,6 +1878,7 @@ app.get('/customers/backup', requireKey, (req, res) => {
     deliveries: store.deliveries,
     schedules: store.schedules,
     templates: store.templates,
+    autoReply: store.autoReply,
   };
   const stamp = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -1935,6 +2067,11 @@ app.post('/customers/restore', requireKey, (req, res) => {
     if (store.templates.length > MAX_TEMPLATES) store.templates.length = MAX_TEMPLATES;
   }
   syncDefaultTemplate();
+  const autoReplyRestored = Boolean(body.autoReply && typeof body.autoReply === 'object');
+  if (autoReplyRestored) {
+    store.autoReply = body.autoReply;
+    normalizeAutoReplySettings();
+  }
 
   persistStore();
   addLog({ source: 'dashboard', mobile: '', message: '[backup restored: +' + contactsAdded + ' new, ~' + contactsUpdated + ' updated]', status: 'restored' });
@@ -1951,6 +2088,7 @@ app.post('/customers/restore', requireKey, (req, res) => {
     schedulesAdded,
     templatesAdded,
     templatesUpdated,
+    autoReplyRestored,
     totalCustomers: Object.keys(store.contacts).length,
   });
 });
@@ -2111,6 +2249,87 @@ function deleteTemplate(req, res) {
 }
 app.post('/templates/delete', requireKey, deleteTemplate);
 app.delete('/templates/:id', requireKey, deleteTemplate);
+
+// ---- persistent Auto Reply Studio (menu + options + custom templates) ----
+app.get('/auto-reply', requireKey, (req, res) => {
+  normalizeAutoReplySettings();
+  res.json(Object.assign({ success: true, enabled: AUTO_REPLY_ENABLED }, store.autoReply));
+});
+
+app.post('/auto-reply/menu', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const title = cleanAutoReplyText(body.menuTitle || body.title, 100);
+  const instruction = cleanAutoReplyText(body.menuInstruction || body.instruction, 300);
+  if (!title || !instruction) return res.status(400).json({ success: false, error: 'MISSING_MENU_FIELDS' });
+  store.autoReply.menuTitle = title;
+  store.autoReply.menuInstruction = instruction;
+  normalizeAutoReplySettings();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[auto-reply menu updated]', status: 'auto_reply_menu_updated' });
+  res.json(Object.assign({ success: true }, store.autoReply));
+});
+
+app.post('/auto-reply/options', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = String(body.id || body.option || '').trim();
+  const option = store.autoReply.options.find((item) => item.id === id);
+  if (!option) return res.status(404).json({ success: false, error: 'AUTO_REPLY_OPTION_NOT_FOUND' });
+  const label = cleanAutoReplyText(body.label || body.name, 80);
+  const text = cleanAutoReplyText(body.body || body.message, 5000);
+  if (!label || !text) return res.status(400).json({ success: false, error: 'MISSING_OPTION_FIELDS' });
+  option.label = label;
+  option.body = text;
+  option.updatedAt = nowIso();
+  normalizeAutoReplySettings();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[auto-reply option ' + id + ' updated]', status: 'auto_reply_option_updated', option: id });
+  res.json({ success: true, option });
+});
+
+app.post('/auto-reply/templates', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = String(body.id || '').trim();
+  const existing = id ? store.autoReply.templates.find((template) => template.id === id) : null;
+  if (id && !existing) return res.status(404).json({ success: false, error: 'AUTO_REPLY_TEMPLATE_NOT_FOUND' });
+  const label = cleanAutoReplyText(body.label || body.name, 80);
+  const text = cleanAutoReplyText(body.body || body.message, 5000);
+  if (!label || !text) return res.status(400).json({ success: false, error: 'MISSING_TEMPLATE_FIELDS' });
+  const option = cleanAutoReplyText(body.option || body.trigger, 40) || (existing ? existing.option : nextAutoReplyOption());
+  const key = autoReplyOptionKey(option);
+  if (!key) return res.status(400).json({ success: false, error: 'MISSING_OPTION_KEY' });
+  const duplicate = getAutoReplyOptions().find((item) => autoReplyOptionKey(item.option) === key && (!existing || item.id !== existing.id));
+  if (duplicate) return res.status(409).json({ success: false, error: 'AUTO_REPLY_OPTION_EXISTS' });
+  if (!existing && store.autoReply.templates.length >= MAX_AUTO_REPLY_TEMPLATES) {
+    return res.status(400).json({ success: false, error: 'AUTO_REPLY_TEMPLATE_LIMIT' });
+  }
+  let template = existing;
+  if (template) {
+    template.option = option;
+    template.label = label;
+    template.body = text;
+    template.updatedAt = nowIso();
+  } else {
+    template = { id: makeAutoReplyId(), option, label, body: text, createdAt: nowIso(), updatedAt: nowIso() };
+    store.autoReply.templates.push(template);
+  }
+  normalizeAutoReplySettings();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[auto-reply template ' + (existing ? 'updated' : 'created') + ': ' + label + ']', status: 'auto_reply_template_saved', templateId: template.id });
+  res.json({ success: true, template });
+});
+
+function deleteAutoReplyTemplate(req, res) {
+  const id = String((req.params && req.params.id) || (req.body && (req.body.id || req.body.templateId)) || '').trim();
+  const template = store.autoReply.templates.find((item) => item.id === id);
+  if (!template) return res.status(404).json({ success: false, error: 'AUTO_REPLY_TEMPLATE_NOT_FOUND' });
+  store.autoReply.templates = store.autoReply.templates.filter((item) => item.id !== id);
+  normalizeAutoReplySettings();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[auto-reply template deleted: ' + template.label + ']', status: 'auto_reply_template_deleted', templateId: template.id });
+  res.json({ success: true, id: template.id });
+}
+app.post('/auto-reply/templates/delete', requireKey, deleteAutoReplyTemplate);
+app.delete('/auto-reply/templates/:id', requireKey, deleteAutoReplyTemplate);
 
 // ---- reply to one customer from the dashboard (photo or PDF) ----
 app.post('/reply', requireKey, async (req, res) => {

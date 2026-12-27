@@ -109,6 +109,19 @@
   .shop-profile { display:flex; gap:10px; align-items:flex-start; margin-top:12px; padding:10px 12px; border:1px solid var(--input-border); border-radius:10px; background:var(--stat-bg); }
   .shop-profile .shop-icon { font-size:20px; line-height:1.2; }
   .shop-profile b { display:block; margin-top:3px; font-size:12.5px; line-height:1.5; }
+  .field-label { display:block; margin:12px 0 4px; color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+  .form-result { min-height:20px; margin-top:8px; color:var(--muted); font-size:12px; line-height:1.5; }
+  .form-result.error { color:#f15c6d; }
+  .form-result.success { color:#25d366; }
+  .auto-reply-status { margin-top:12px; padding:10px 12px; border:1px solid var(--input-border); border-radius:10px; background:var(--stat-bg); color:var(--muted); font-size:12px; }
+  .editor-list { display:grid; gap:9px; margin-top:12px; }
+  .editor-item { padding:12px; border:1px solid var(--input-border); border-radius:12px; background:var(--stat-bg); }
+  .editor-item-head { display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  .editor-item-title { font-size:13px; font-weight:700; }
+  .editor-item-preview { margin-top:6px; color:var(--muted); font-size:12px; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
+  .editor-item button { margin:0; padding:6px 10px; font-size:12px; }
+  .editor-card { border-color:#00a884; }
+  input:disabled { opacity:.65; cursor:not-allowed; }
   img.prev { max-width:180px; max-height:140px; border-radius:8px; display:none; margin-top:6px; }
   /* customers tab */
   .custrow { display:flex; gap:10px; align-items:center; padding:9px 10px; border-bottom:1px solid var(--sep); flex-wrap:wrap; }
@@ -162,6 +175,40 @@
   .citem, .custrow, .urow { transition: background .15s ease; }
   .unread, .nbadge { animation: fadeIn .25s ease-out; }
   .bar > div { background-image:linear-gradient(90deg,#00a884,#25d366,#00a884); background-size:200% 100%; animation: shimmer 1.5s linear infinite; }
+  /* ---------- modern digital workspace theme ---------- */
+  :root { --card-gradient:linear-gradient(145deg,rgba(17,27,33,.98),rgba(8,18,25,.98)); --panel-shadow:0 18px 45px rgba(0,0,0,.22); }
+  body.light { --card-gradient:linear-gradient(145deg,rgba(255,255,255,.98),rgba(241,245,249,.98)); --panel-shadow:0 18px 45px rgba(31,45,61,.10); }
+  body { min-height:100vh; font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:radial-gradient(circle at 8% 0%,rgba(0,168,132,.17),transparent 32rem),radial-gradient(circle at 92% 8%,rgba(83,189,235,.11),transparent 28rem),var(--bg); background-attachment:fixed; }
+  .card, .tabs { max-width:1120px; }
+  .card { border:1px solid var(--border); border-radius:20px; background:var(--card-gradient); box-shadow:var(--panel-shadow); backdrop-filter:blur(14px); }
+  .card h2 { letter-spacing:-.01em; }
+  h1 { font-size:24px; letter-spacing:-.035em; }
+  .brand-mark { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; margin-right:9px; border-radius:10px; background:linear-gradient(135deg,#00a884,#25d366); color:#04150e; vertical-align:middle; box-shadow:0 7px 20px rgba(0,168,132,.25); }
+  .tabs { padding:6px; border:1px solid var(--border); border-radius:16px; background:var(--card-gradient); box-shadow:var(--panel-shadow); }
+  .tab { border:0; border-radius:11px; background:transparent; color:var(--muted); }
+  .tab:hover { background:var(--hover); transform:translateY(-1px); }
+  .tab.active { border:0; background:linear-gradient(135deg,#00a884,#25d366); color:#04150e; box-shadow:0 8px 22px rgba(0,168,132,.22); }
+  body.light .tab.active { color:#052e1f; }
+  button { border-radius:10px; background:linear-gradient(135deg,#00a884,#19b98a); box-shadow:0 6px 16px rgba(0,168,132,.16); }
+  button.sec { border:1px solid var(--input-border); background:var(--hover); color:var(--text); box-shadow:none; }
+  button.danger { background:linear-gradient(135deg,#b3283c,#d94b5b); }
+  .stats .stat, .system-metric, .shop-profile, .editor-item { background:linear-gradient(145deg,var(--stat-bg),var(--hover)); border-color:var(--input-border); box-shadow:0 8px 22px rgba(0,0,0,.08); }
+  .stats .stat { border-radius:13px; }
+  .stat b { color:#25d366; }
+  body.light .stat b { color:#007d5c; }
+  .system-metric { border-radius:16px; }
+  .shop-profile { border-radius:14px; }
+  .chatwrap { grid-template-columns:320px 1fr; }
+  .chatbox, .chatlist, .history-panel, .schedule-row { border-radius:14px; }
+  .editor-item { border-radius:14px; }
+  .editor-card { border-color:rgba(0,168,132,.65); }
+  @media (max-width:640px) {
+    body { padding:10px; }
+    .card { border-radius:16px; padding:14px; }
+    .tabs { border-radius:14px; }
+    .chatwrap { grid-template-columns:1fr; }
+    h1 { font-size:21px; }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation:none !important; transition:none !important; }
   }
@@ -171,7 +218,7 @@
   <div class="card">
     <div class="row" style="justify-content:space-between;">
       <div>
-        <h1>WhatsApp Gateway</h1>
+        <h1><span class="brand-mark">&#10022;</span>WhatsApp Gateway</h1>
         <div class="muted">BUSY billing software &rarr; WhatsApp message bridge</div>
       </div>
       <button class="sec" id="themebtn" onclick="toggleTheme()" style="margin:0; white-space:nowrap;">&#9788; Light</button>
@@ -223,6 +270,7 @@
     <div class="tab" id="tab-chats" onclick="showTab('chats')">&#128172; Replies <span class="nbadge" id="unbadge">0</span></div>
     <div class="tab" id="tab-customers" onclick="showTab('customers')">&#128101; Customers</div>
     <div class="tab" id="tab-templates" onclick="showTab('templates')">&#128221; Templates</div>
+    <div class="tab" id="tab-auto-reply" onclick="showTab('auto-reply')">&#129302; Auto Reply</div>
     <div class="tab" id="tab-broadcast" onclick="showTab('broadcast')">&#128226; Broadcast</div>
     <div class="tab" id="tab-reports" onclick="showTab('reports')">&#128202; Reports</div>
   </div>
@@ -346,6 +394,57 @@
         <button class="sec" onclick="newTemplate()">Clear</button>
       </div>
       <div class="muted" id="templateresult"></div>
+    </div>
+  </div>
+
+  <!-- ================= AUTO REPLY STUDIO ================= -->
+  <div id="pane-auto-reply" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <div><h2>&#129302; Auto Reply Studio</h2><p class="muted">Initially customers receive only the menu. After they select an option or keyword, the corresponding details are sent.</p></div>
+        <button class="sec" onclick="refreshAutoReply()">&#10227; Refresh</button>
+      </div>
+      <div class="auto-reply-status" id="autoReplyStatus">Loading auto-reply settings&hellip;</div>
+    </div>
+    <div class="card">
+      <h2>Menu settings</h2>
+      <label class="field-label" for="autoMenuTitle">Menu title</label>
+      <input id="autoMenuTitle" placeholder="AUTO REPLY MENU">
+      <label class="field-label" for="autoMenuInstruction">Menu instruction</label>
+      <textarea id="autoMenuInstruction" placeholder="Please reply with an option for details:"></textarea>
+      <button onclick="saveAutoReplyMenu()">Save menu settings</button>
+      <div class="form-result" id="autoMenuResult"></div>
+    </div>
+    <div class="card">
+      <h2>Default options (1&ndash;4)</h2>
+      <p class="muted">Edit labels and reply bodies here. Option 4 uses <b>{{bill_history}}</b> by default for live customer bill history.</p>
+      <div class="editor-list" id="autoReplyOptions"><div class="empty">Loading options&hellip;</div></div>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>Custom options / templates</h2>
+        <button onclick="newAutoReplyTemplate()">+ New option</button>
+      </div>
+      <p class="muted">Create additional numeric options (for example 5) or exact keywords (for example location). Custom templates appear in the menu automatically.</p>
+      <div class="editor-list" id="autoReplyTemplateList"><div class="empty">No custom options yet.</div></div>
+    </div>
+    <div class="card editor-card" id="autoReplyEditor">
+      <h2 id="autoReplyEditorTitle">New custom option</h2>
+      <input type="hidden" id="autoReplyEditorType" value="custom">
+      <input type="hidden" id="autoReplyEditorId">
+      <label class="field-label" for="autoReplyOption">Option / keyword</label>
+      <input id="autoReplyOption" placeholder="5 or location">
+      <label class="field-label" for="autoReplyLabel">Option label</label>
+      <input id="autoReplyLabel" placeholder="Payment help">
+      <label class="field-label" for="autoReplyBody">Reply body</label>
+      <textarea id="autoReplyBody" placeholder="Write the professional customer reply..." style="min-height:150px;"></textarea>
+      <p class="muted">Variables: <b>{{bill_history}}</b>, <b>{{customer_name}}</b>, <b>{{number}}</b>, <b>{{message}}</b>, <b>{{shop_address}}</b>, <b>{{location}}</b>, <b>{{video_call_rules}}</b>, <b>{{shop_time}}</b>.</p>
+      <div class="row">
+        <button onclick="saveAutoReplyEditor()">Save auto-reply</button>
+        <button class="sec" onclick="newAutoReplyTemplate()">Clear</button>
+        <button class="danger" id="autoReplyDeleteBtn" onclick="deleteAutoReplyTemplate()" style="display:none;">Delete</button>
+      </div>
+      <div class="form-result" id="autoReplyEditorResult"></div>
     </div>
   </div>
 
@@ -546,7 +645,7 @@ function saveKey() { localStorage.setItem('wa_key', document.getElementById('api
 
 function showTab(t) {
   activeTab = t;
-  ['status','logs','chats','customers','templates','broadcast','reports'].forEach(function (x) {
+  ['status','logs','chats','customers','templates','auto-reply','broadcast','reports'].forEach(function (x) {
     document.getElementById('tab-' + x).classList.toggle('active', x === t);
     document.getElementById('pane-' + x).classList.toggle('hidden', x !== t);
   });
@@ -554,6 +653,7 @@ function showTab(t) {
   if (t === 'chats') { refreshTemplates(); refreshChats(true); }
   if (t === 'customers') refreshCustomers();
   if (t === 'templates') refreshTemplates();
+  if (t === 'auto-reply') refreshAutoReply();
   if (t === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); refreshSchedules(); refreshTemplates(); }
   if (t === 'reports') refreshReports();
 }
@@ -787,6 +887,118 @@ function applyReplyTemplate(id) {
   var t = templateData.find(function (item) { return String(item.id) === String(id); });
   var ta = document.getElementById('replytext');
   if (t && ta) ta.value = t.body || '';
+}
+
+/* ---------- Auto Reply Studio ---------- */
+var autoReplyData = { menuTitle:'', menuInstruction:'', options:[], templates:[] };
+
+function autoReplyFormResult(id, message, error) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = message || '';
+  el.className = 'form-result' + (message ? (error ? ' error' : ' success') : '');
+}
+
+async function refreshAutoReply() {
+  try {
+    var r = await fetch('/auto-reply', { headers: withKey() });
+    var d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    autoReplyData = d;
+    document.getElementById('autoMenuTitle').value = d.menuTitle || '';
+    document.getElementById('autoMenuInstruction').value = d.menuInstruction || '';
+    document.getElementById('autoReplyStatus').textContent = (d.enabled ? 'Auto-reply is ON' : 'Auto-reply is OFF — set AUTO_REPLY_ENABLED=true') + ' • ' + (d.options || []).length + ' default options • ' + (d.templates || []).length + ' custom options';
+    renderAutoReplyLists();
+  } catch (e) {
+    document.getElementById('autoReplyStatus').textContent = 'Could not load auto-reply settings: ' + (e.message || e);
+  }
+}
+
+function renderAutoReplyLists() {
+  var options = autoReplyData.options || [];
+  var templates = autoReplyData.templates || [];
+  document.getElementById('autoReplyOptions').innerHTML = options.length ? options.map(function (option) {
+    return '<div class="editor-item"><div class="editor-item-head"><span class="editor-item-title">' + esc(option.id) + '. ' + esc(option.label) + '</span><button class="sec" onclick="editAutoReplyOption(\'' + esc(option.id) + '\')">Edit</button></div><div class="editor-item-preview">' + esc(trunc(option.body, 220)) + '</div></div>';
+  }).join('') : '<div class="empty">No default options.</div>';
+  document.getElementById('autoReplyTemplateList').innerHTML = templates.length ? templates.map(function (template) {
+    return '<div class="editor-item"><div class="editor-item-head"><span class="editor-item-title">' + esc(template.option) + '. ' + esc(template.label) + '</span><button class="sec" onclick="editAutoReplyTemplate(\'' + esc(template.id) + '\')">Edit</button></div><div class="editor-item-preview">' + esc(trunc(template.body, 220)) + '</div></div>';
+  }).join('') : '<div class="empty">No custom options yet. Create one to extend the menu.</div>';
+}
+
+function setAutoReplyEditor(type, id, option, label, body, title) {
+  document.getElementById('autoReplyEditorType').value = type;
+  document.getElementById('autoReplyEditorId').value = id || '';
+  document.getElementById('autoReplyOption').value = option || '';
+  document.getElementById('autoReplyOption').disabled = type === 'default';
+  document.getElementById('autoReplyLabel').value = label || '';
+  document.getElementById('autoReplyBody').value = body || '';
+  document.getElementById('autoReplyEditorTitle').textContent = title;
+  document.getElementById('autoReplyDeleteBtn').style.display = type === 'custom' && id ? 'inline-block' : 'none';
+  autoReplyFormResult('autoReplyEditorResult', '');
+}
+
+function newAutoReplyTemplate() {
+  var used = (autoReplyData.options || []).map(function (o) { return String(o.id); }).concat((autoReplyData.templates || []).map(function (t) { return String(t.option); }));
+  var number = 5;
+  while (used.indexOf(String(number)) >= 0) number++;
+  setAutoReplyEditor('custom', '', String(number), '', '', 'New custom option');
+}
+
+function editAutoReplyOption(id) {
+  var option = (autoReplyData.options || []).find(function (item) { return String(item.id) === String(id); });
+  if (!option) return;
+  setAutoReplyEditor('default', option.id, option.id, option.label, option.body, 'Edit option ' + option.id);
+}
+
+function editAutoReplyTemplate(id) {
+  var template = (autoReplyData.templates || []).find(function (item) { return item.id === id; });
+  if (!template) return;
+  setAutoReplyEditor('custom', template.id, template.option, template.label, template.body, 'Edit custom option');
+}
+
+async function saveAutoReplyMenu() {
+  try {
+    var r = await fetch('/auto-reply/menu', {
+      method: 'POST', headers: Object.assign({ 'Content-Type':'application/json' }, withKey()),
+      body: JSON.stringify({ menuTitle:document.getElementById('autoMenuTitle').value, menuInstruction:document.getElementById('autoMenuInstruction').value }),
+    });
+    var d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    autoReplyFormResult('autoMenuResult', 'Menu settings saved.', false);
+    await refreshAutoReply();
+  } catch (e) { autoReplyFormResult('autoMenuResult', e.message || e, true); }
+}
+
+async function saveAutoReplyEditor() {
+  var type = document.getElementById('autoReplyEditorType').value;
+  var id = document.getElementById('autoReplyEditorId').value;
+  var label = document.getElementById('autoReplyLabel').value;
+  var body = document.getElementById('autoReplyBody').value;
+  var payload = type === 'default' ? { id:id, label:label, body:body } : { id:id || undefined, option:document.getElementById('autoReplyOption').value, label:label, body:body };
+  try {
+    var r = await fetch(type === 'default' ? '/auto-reply/options' : '/auto-reply/templates', {
+      method: 'POST', headers: Object.assign({ 'Content-Type':'application/json' }, withKey()), body: JSON.stringify(payload),
+    });
+    var d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    autoReplyFormResult('autoReplyEditorResult', 'Auto-reply saved successfully.', false);
+    await refreshAutoReply();
+  } catch (e) { autoReplyFormResult('autoReplyEditorResult', e.message || e, true); }
+}
+
+async function deleteAutoReplyTemplate() {
+  var id = document.getElementById('autoReplyEditorId').value;
+  if (!id || !window.confirm('Delete this custom auto-reply option?')) return;
+  try {
+    var r = await fetch('/auto-reply/templates/delete', {
+      method: 'POST', headers: Object.assign({ 'Content-Type':'application/json' }, withKey()), body: JSON.stringify({ id:id }),
+    });
+    var d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    newAutoReplyTemplate();
+    await refreshAutoReply();
+    autoReplyFormResult('autoReplyEditorResult', 'Custom option deleted.', false);
+  } catch (e) { autoReplyFormResult('autoReplyEditorResult', e.message || e, true); }
 }
 
 /* ---------- chats ---------- */
