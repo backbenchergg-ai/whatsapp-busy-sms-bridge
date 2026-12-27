@@ -1922,7 +1922,10 @@ async function openCustomerHistory(number) {
     var c = d.contact || {};
     var html = '<p class="muted">' + esc(c.name || 'Customer') + ' \u2022 ' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</p>';
     if (c.videoCall && c.videoCall.status) {
-      html += '<p class="muted">Video call: <b>' + esc(c.videoCall.status) + '</b>' + (c.videoCall.slot ? ' \u2022 ' + esc(c.videoCall.slot) : '') + '</p>';
+      var videoTime = c.videoCall.preferredTime || c.videoCall.slot;
+      html += '<p class="muted">Video call: <b>' + esc(c.videoCall.status) + '</b>'
+        + (c.videoCall.purposeLabel ? ' \u2022 ' + esc(c.videoCall.purposeLabel) : '')
+        + (videoTime ? ' \u2022 ' + esc(videoTime) : '') + '</p>';
     }
     if (d.shop_address) html += '<p class="muted">&#127970; ' + esc(d.shop_address) + '</p>';
     html += '<h2>Bills (' + (d.bills || []).length + ')</h2>';

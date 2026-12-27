@@ -68,6 +68,11 @@ Customer's WhatsApp  ->  1) Ma Manasha Saree Kuthir bill slip
 - ✍️ **Per-chat composer suppression**: focusing or editing a Dashboard reply sends a heartbeat for only that chat. General auto-reply is paused for that chat while composing, while incoming messages remain visible and manual text/photo/PDF replies stay available. Other chats continue auto-replying, and the heartbeat expires automatically if the tab closes. A successful manual reply clears the pause.
 - 🔔 **Live message bullets**: incoming and outgoing Dashboard messages produce deduplicated animated toast bullets and a clickable live feed on the Replies tab. Notifications open the existing conversation without hiding its messages or reply controls. Stable message IDs also make backup/restore and polling deduplication reliable.
 
+## Video-call booking update
+
+- 📞 **Purpose + free-text preferred time**: option **2** shows the Video Call Rules and asks for **CONFIRM**. Confirmation then asks whether the call is for **Personal use** or **Business use**. The customer selects `1` or `2`, then enters any preferred date/time as free text (for example, `Today 6:00 PM` or `27-12-2026 6:00 PM`); fixed numbered slots are no longer required.
+- 🏷️ **Pending video status**: a valid purpose and preferred-time entry sends a WhatsApp confirmation containing **pending video**, the purpose, and the requested date/time. The same information is saved on the customer and appears in Customers, customer History, chat data, and JSON backup/restore.
+
 ## What's new in v1.12.0
 
 - 📋 **Latest Replies are visible**: opening the Replies tab automatically opens the most recent conversation, so a newly sent menu or customer message is not hidden behind an empty chat pane. Automatic selections follow newer messages; manual selection stays stable during refreshes, and an active reply draft is preserved when the tab is reopened.
@@ -170,7 +175,7 @@ _Your happiness is our priority_ 💖
 - **Bill return dates + choice auto-reply** — bill date +100 days in history/bill cards, plus a 1–4 Location/Video Call Rules/Shop Time/Bill History menu for incoming customers (v1.9.0)
 - **Auto Reply Studio + modern theme** — persistent menu/default-option/custom-template CRUD, custom menu body, menu-only initial replies and a modern digital dashboard (v1.10.0/v1.11.0)
 - **Live Dashboard messages** — two-minute per-chat menu sessions, per-chat composer suppression and deduplicated animated incoming/outgoing bullets (v1.11.0)
-- **Video-call requests + persistent Auto Reply control** — CONFIRM → numbered preferred-time slots, pending-video WhatsApp/Dashboard status, latest-chat Replies visibility, and a saved ON/OFF switch (v1.12.0)
+- **Video-call requests + persistent Auto Reply control** — CONFIRM → Personal/Business purpose → free-text preferred date/time, pending-video WhatsApp/Dashboard status, latest-chat Replies visibility, and a saved ON/OFF switch (v1.12.0 + booking update)
 - **PDF documents** — automatic BUSY bill PDFs plus dashboard/API PDF sending (v1.8.0); v1.13.0 fills the MMSK template with current bill values and a scannable bill-data QR
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
@@ -241,8 +246,8 @@ Notes for BUSY:
 | `PAYMENT_QR_ENABLED` | `true` | Set `false` to stop sending the payment QR after bills (v1.4.0). |
 | `SHOP_ADDRESS` | `Santipur Gobindapur Sonitala nearby Samiti ghorer samne` | Shop address shown on the dashboard, bill cards, payment captions and auto-replies (v1.9.0). |
 | `AUTO_REPLY_ENABLED` | `true` | Initial default for general auto-replies. The Dashboard ON/OFF switch overrides this at runtime and persists in `store.json`; exact options still return Location, Video Call Rules, Shop Time, Bill History or a custom template. STOP/START and opted-out customers are excluded. |
-| `VIDEO_CALL_TIME_SLOTS` | `Today 10:00 AM,Today 6:00 PM,Tomorrow 11:00 AM` | Comma-separated fixed preferred-time slots offered after video-call confirmation (up to 9). Customers select a slot number, not free text (v1.12.0). |
-| `VIDEO_CALL_SESSION_TIMEOUT_MS` | `600000` | Inactivity timeout for an unconfirmed video-call request/slot selection (v1.12.0). |
+| `VIDEO_CALL_TIME_SLOTS` | `Today 10:00 AM,Today 6:00 PM,Tomorrow 11:00 AM` | Optional comma-separated examples shown in the free-text preferred-date/time prompt (up to 9). Customers may enter any date/time; they are not required to choose a numbered slot. |
+| `VIDEO_CALL_SESSION_TIMEOUT_MS` | `600000` | Inactivity timeout for an unconfirmed video-call request, purpose selection, or preferred-time entry. |
 | `AUTO_REPLY_SESSION_TIMEOUT_MS` | `120000` | Per-customer menu-session inactivity timeout in milliseconds. The production default is exactly two minutes; the override is useful for integration tests (v1.11.0). |
 | `REPLY_COMPOSER_TTL_MS` | `45000` | How long a Dashboard reply-composer heartbeat keeps auto-reply paused for that one chat. It expires automatically if the browser closes (v1.11.0). |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
@@ -286,7 +291,7 @@ Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact para
 | `/templates` | GET saved templates; POST `{id?, name, body}` to create/update (v1.8.0) |
 | `/templates/render` | POST `{templateId, number?, message?}` — preview per-customer variable rendering (v1.8.0) |
 | `/templates/delete` | POST `{id}` (or `DELETE /templates/:id`) — delete a template (v1.8.0) |
-| `/auto-reply` | GET persistent Auto Reply Studio settings: enabled state, menu, custom `menuMessage`, default options, custom templates, session timeout and video-call slots (v1.10.0/v1.12.0) |
+| `/auto-reply` | GET persistent Auto Reply Studio settings: enabled state, menu, custom `menuMessage`, default options, custom templates, session timeout, video-call purpose options and free-text time input (v1.10.0/v1.12.0 and later) |
 | `/auto-reply/toggle` | POST `{enabled}` (or omit it to toggle) — persist the Dashboard Auto Reply ON/OFF state; `/auto-reply/enabled` is an alias (v1.12.0) |
 | `/auto-reply/menu` | POST `{menuTitle?, menuInstruction?, menuMessage?}` — edit menu settings; `custom_body`, `customBody`, and `menuBody` are legacy aliases, and an explicit empty `menuMessage` clears the custom body (v1.11.0) |
 | `/auto-reply/options` | POST `{id, label, body}` — edit default options 1–4 (v1.10.0) |

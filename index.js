@@ -60,6 +60,8 @@
  *   suppression with heartbeats, stable chat-message identities, and animated incoming/outgoing message bullets.
  * v1.12.0: persistent Auto Reply ON/OFF control, latest-chat Replies visibility, and confirmed video-call
  *   requests with numbered time slots plus a persistent pending-video customer tag/status.
+ * Video-call booking update: after CONFIRM, ask Personal use/Business use and accept a free-text preferred
+ *   date/time; the purpose and requested time are saved with the pending request.
  * v1.13.0: filled MA MANASHA SAREE KUTHIR PDF template with current bill values and a bill-data QR;
  *   Dashboard Bill Exchange scanning shows elapsed/remaining days and a 20% purchase-amount exchange limit.
  *
@@ -124,6 +126,8 @@ const VIDEO_CALL_TIME_SLOTS = String(process.env.VIDEO_CALL_TIME_SLOTS || DEFAUL
   .split(',').map((slot) => slot.trim()).filter(Boolean).slice(0, 9);
 const VIDEO_CALL_SESSION_TIMEOUT_MS = Math.max(1, Number(process.env.VIDEO_CALL_SESSION_TIMEOUT_MS) || 600000);
 const VIDEO_PENDING_TAG = 'pending video';
+const VIDEO_CALL_PURPOSE_LABELS = { personal: 'Personal use', business: 'Business use' };
+const VIDEO_CALL_TIME_INPUT_MAX = 120;
 // A customer menu session becomes inactive after two minutes. The timeout is
 // configurable only to make local/integration testing practical; production
 // default remains exactly two minutes.
@@ -1017,10 +1021,28 @@ function getVideoCallSlots() {
   return slots.length ? slots : DEFAULT_VIDEO_CALL_TIME_SLOTS;
 }
 
+function parseVideoCallPurpose(value) {
+  const key = String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[-_]/g, ' ').replace(/[.!?,]$/, '').trim();
+  const personal = ['1', 'personal', 'personal use', 'personal call', 'personal video call', 'ব্যক্তিগত', 'ব্যক্তিগত ব্যবহার'];
+  const business = ['2', 'business', 'business use', 'business call', 'business video call', 'ব্যবসা', 'ব্যবসায়িক', 'ব্যবসায়িক ব্যবহার'];
+  if (personal.includes(key)) return { value: 'personal', label: VIDEO_CALL_PURPOSE_LABELS.personal };
+  if (business.includes(key)) return { value: 'business', label: VIDEO_CALL_PURPOSE_LABELS.business };
+  return null;
+}
+
+function normalizeVideoCallTimeInput(value) {
+  const text = String(value || '').trim().replace(/\s+/g, ' ');
+  if (!text || text.length > VIDEO_CALL_TIME_INPUT_MAX || /^\d+$/.test(text)) return '';
+  // Accept natural date/time wording without restricting customers to the
+  // legacy fixed slots. Digits-only replies are not useful preferred times.
+  const hasTimeHint = /[\d\u09E6-\u09EF]|today|tomorrow|tonight|morning|afternoon|evening|night|noon|midnight|\b(?:am|pm)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\s+(?:week|month)|আজ|কাল|সকাল|বিকাল|বিকেল|রাত|দুপুর|মধ্যরাত|সোম|মঙ্গল|বুধ|বৃহস্প|শুক্র|শনি|রবি/i.test(text);
+  return hasTimeHint ? text : '';
+}
+
 function getActiveVideoCallState(number) {
   const contact = store.contacts[number];
   const state = contact && contact.videoCall;
-  if (!state || (state.stage !== 'awaiting_confirm' && state.stage !== 'awaiting_time')) return null;
+  if (!state || !['awaiting_confirm', 'awaiting_purpose', 'awaiting_time'].includes(state.stage)) return null;
   const updated = Date.parse(state.updatedAt || state.requestedAt || '');
   if (Number.isFinite(updated) && Date.now() - updated >= VIDEO_CALL_SESSION_TIMEOUT_MS) {
     contact.videoCall = Object.assign({}, state, {
@@ -1050,51 +1072,77 @@ function setVideoCallState(number, stage, status, extra) {
 function clearActiveVideoCallFlow(number) {
   const contact = store.contacts[number];
   const state = contact && contact.videoCall;
-  if (!state || (state.stage !== 'awaiting_confirm' && state.stage !== 'awaiting_time')) return;
+  if (!state || !['awaiting_confirm', 'awaiting_purpose', 'awaiting_time'].includes(state.stage)) return;
   contact.videoCall = Object.assign({}, state, { stage: null, status: 'cancelled', updatedAt: nowIso() });
   persistStore();
 }
 
+function buildVideoCallPurposePrompt() {
+  return [
+    '*Video call purpose*',
+    '',
+    'Is this video call for *personal use* or *business use*?',
+    '1. Personal use',
+    '2. Business use',
+    '',
+    '_Reply 1 or 2. Reply CANCEL to cancel._',
+  ].join('\n');
+}
+
 function buildVideoCallTimePrompt() {
-  const slots = getVideoCallSlots();
-  const rows = ['*Select your preferred video call time:*', ''];
-  slots.forEach((slot, index) => rows.push((index + 1) + '. ' + slot));
-  rows.push('', '_Reply with a slot number (1-' + slots.length + ')._', '_Reply CANCEL to cancel._');
+  const examples = getVideoCallSlots().slice(0, 3);
+  const rows = [
+    '*Preferred date and time for your video call:*',
+    '',
+    'What date and time do you want? Reply with your preferred date and time in your own words.',
+  ];
+  if (examples.length) rows.push('', '_For example: ' + examples.join(' or ') + '._');
+  rows.push('', '_You can enter any date/time. Reply CANCEL to cancel._');
   return rows.join('\n');
 }
 
-function buildVideoCallPendingMessage(number, slot, slotNumber) {
+function buildVideoCallPendingMessage(number, slot, slotNumber, purpose) {
   const contact = ensureContact(number) || {};
+  const purposeValue = purpose && (purpose.value || purpose);
+  const purposeLabel = purpose && (purpose.label || VIDEO_CALL_PURPOSE_LABELS[purposeValue]);
   const rows = [
     '*PENDING VIDEO CALL*',
     '',
     'Dear *' + (contact.name || 'Customer') + '*,',
     'Your video call request is *pending*.',
-    'Preferred time: *' + slot + '* (slot ' + slotNumber + ').',
-    'Our team will confirm the time with you shortly.',
-    '',
-    '_Status: pending video_',
   ];
+  if (purposeLabel) rows.push('Purpose: *' + purposeLabel + '*.');
+  if (slotNumber) rows.push('Preferred time: *' + slot + '* (slot ' + slotNumber + ').');
+  else rows.push('Preferred date/time: *' + slot + '*.');
+  rows.push('Our team will confirm the time with you shortly.', '', '_Status: pending video_');
   if (SHOP_ADDRESS) rows.push('', '*Shop:* ' + SHOP_ADDRESS);
   return rows.join('\n');
 }
 
-function markVideoCallPending(number, slot, slotNumber) {
+function markVideoCallPending(number, slot, slotNumber, purpose) {
   const contact = ensureContact(number);
   if (!contact) return;
   const requestedAt = nowIso();
-  contact.videoCall = Object.assign({}, contact.videoCall || {}, {
+  const purposeValue = purpose && (purpose.value || purpose);
+  const purposeLabel = purpose && (purpose.label || VIDEO_CALL_PURPOSE_LABELS[purposeValue]);
+  const update = {
     stage: null,
     status: 'pending',
     slot,
-    slotNumber,
+    slotNumber: slotNumber || null,
+    preferredTime: slot,
     tag: VIDEO_PENDING_TAG,
     requestedAt,
     updatedAt: requestedAt,
-  });
+  };
+  if (purposeValue) {
+    update.purpose = purposeValue;
+    update.purposeLabel = purposeLabel;
+  }
+  contact.videoCall = Object.assign({}, contact.videoCall || {}, update);
   ensureVideoPendingTag(contact);
   persistStore();
-  addLog({ source: 'auto_reply', mobile: number, message: '[pending video: ' + slot + ']', status: 'video_pending' });
+  addLog({ source: 'auto_reply', mobile: number, message: '[pending video: ' + slot + (purposeLabel ? ' / ' + purposeLabel : '') + ']', status: 'video_pending' });
 }
 
 async function sendAutoReplyText(number, jid, text) {
@@ -1135,24 +1183,62 @@ async function processVideoCallMessage(number, jid, plain, state) {
       touchAutoReplySession(number, false);
       return true;
     }
+    await sendAutoReplyText(number, jid, buildVideoCallPurposePrompt());
+    setVideoCallState(number, 'awaiting_purpose', 'awaiting_purpose', {
+      purpose: null,
+      purposeLabel: '',
+      preferredTime: '',
+      slot: null,
+      slotNumber: null,
+    });
+    touchAutoReplySession(number, false);
+    return true;
+  }
+
+  if (state.stage === 'awaiting_purpose') {
+    const purpose = parseVideoCallPurpose(text);
+    if (!purpose) {
+      await sendAutoReplyText(number, jid, '*Please choose personal use or business use.*\n\n' + buildVideoCallPurposePrompt());
+      touchAutoReplySession(number, false);
+      return true;
+    }
     await sendAutoReplyText(number, jid, buildVideoCallTimePrompt());
-    setVideoCallState(number, 'awaiting_time', 'awaiting_time');
+    setVideoCallState(number, 'awaiting_time', 'awaiting_time', {
+      purpose: purpose.value,
+      purposeLabel: purpose.label,
+      preferredTime: '',
+    });
     touchAutoReplySession(number, false);
     return true;
   }
 
   if (state.stage === 'awaiting_time') {
-    const slots = getVideoCallSlots();
-    const slotNumber = /^([1-9]\d*)$/.exec(key);
-    const selectedNumber = slotNumber ? Number(slotNumber[1]) : 0;
-    if (!selectedNumber || !slots[selectedNumber - 1]) {
-      await sendAutoReplyText(number, jid, '*Please select a valid time slot.*\n\n' + buildVideoCallTimePrompt());
+    // Requests created by the older fixed-slot flow may not have a purpose.
+    // Ask for it before accepting a new preferred time rather than saving an
+    // incomplete request during deployment.
+    if (!state.purpose) {
+      await sendAutoReplyText(number, jid, buildVideoCallPurposePrompt());
+      setVideoCallState(number, 'awaiting_purpose', 'awaiting_purpose', {
+        purpose: null,
+        purposeLabel: '',
+        preferredTime: '',
+        slot: null,
+        slotNumber: null,
+      });
       touchAutoReplySession(number, false);
       return true;
     }
-    const slot = slots[selectedNumber - 1];
-    await sendAutoReplyText(number, jid, buildVideoCallPendingMessage(number, slot, selectedNumber));
-    markVideoCallPending(number, slot, selectedNumber);
+    // A free-text preferred date/time is intentional. Reject empty, overly
+    // long, digits-only, or non-time replies instead of treating them as a slot.
+    const preferredTime = normalizeVideoCallTimeInput(plain);
+    if (!preferredTime) {
+      await sendAutoReplyText(number, jid, '*Please enter your preferred date and time.*\n\n' + buildVideoCallTimePrompt());
+      touchAutoReplySession(number, false);
+      return true;
+    }
+    const purpose = state.purpose ? { value: state.purpose, label: state.purposeLabel || VIDEO_CALL_PURPOSE_LABELS[state.purpose] } : null;
+    await sendAutoReplyText(number, jid, buildVideoCallPendingMessage(number, preferredTime, null, purpose));
+    markVideoCallPending(number, preferredTime, null, purpose);
     touchAutoReplySession(number, false);
     return true;
   }
@@ -2761,7 +2847,9 @@ app.get('/auto-reply', requireKey, (req, res) => {
     enabled: isAutoReplyEnabled(),
     session_timeout_ms: AUTO_REPLY_SESSION_TIMEOUT_MS,
     session_timeout_seconds: AUTO_REPLY_SESSION_TIMEOUT_MS / 1000,
-    video_call_slots: getVideoCallSlots(),
+    video_call_slots: getVideoCallSlots(), // optional examples; retained for API compatibility
+    video_call_time_input: 'free_text',
+    video_call_purpose_options: Object.values(VIDEO_CALL_PURPOSE_LABELS),
     video_call_session_timeout_ms: VIDEO_CALL_SESSION_TIMEOUT_MS,
     video_pending_tag: VIDEO_PENDING_TAG,
   }));
