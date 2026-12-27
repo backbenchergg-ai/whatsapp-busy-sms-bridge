@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.7.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.8.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -47,10 +47,17 @@
  *   normalizeNumber keeps "lid:" chats in a single thread (dashboard replies
  *   to LID customers record under the same contact, not a ghost number).
  *
+ * v1.8.0: scheduled broadcasts (persistent store.schedules + 15-second
+ *   scheduler), WhatsApp sent/delivered/read receipts (/deliveries), customer
+ *   tags and parsed bill history, editable message templates with variables,
+ *   PDF documents (including BUSY file links), and /analytics dashboard aggregates. Old store.json/backup files migrate
+ *   without losing their existing contacts, chats or STOP entries.
+ *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
  *   - Replies tab: customer incoming messages, reply from dashboard
- *   - Broadcast  : send text + photo to ALL customers in one click
+ *   - Broadcast  : send text + photo/PDF now or at a scheduled time
+ *   - Reports    : analytics + WhatsApp delivery receipt report
  *   - STOP opt-out: customer replies STOP -> auto unsubscribe;
  *                   BUSY messages & broadcast skip that customer
  *
@@ -73,7 +80,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -97,7 +104,7 @@ const PAYMENT_QR_ENABLED = String(process.env.PAYMENT_QR_ENABLED || 'true').toLo
 
 // exact MA MANASHA SAREE KUTHIR template is built into the code on purpose:
 // an old DEFAULT_MESSAGE env var on Render can no longer override it with stale text
-const DEFAULT_MESSAGE = [
+let DEFAULT_MESSAGE = [
       '\u{1F6CD}\uFE0F *MA MANASHA SAREE KUTHIR* \u{1F6CD}\uFE0F',
       '',
       '\u2728 *Thank You for Shopping!* \u2728',
@@ -299,12 +306,35 @@ let connectedNumber = null;
 const queue = [];
 let restarting = false;
 
+const DEFAULT_TEMPLATE_SEED = [
+  { id: 'thank_you', name: 'Thank you / community', body: DEFAULT_MESSAGE },
+  { id: 'payment_reminder', name: 'Payment reminder', body: 'Dear {{customer_name}}, your invoice {{invoice}} for Rs. {{amount}} is pending. Please clear your payment. - {{shop}}' },
+  { id: 'offer_update', name: 'Offer update', body: 'Hello {{customer_name}}, new arrivals and offers are waiting for you at {{shop}}. Reply STOP to unsubscribe.' },
+];
+
 // activity store (survives process restarts via store.json; wiped on Render redeploy)
-const store = { logs: [], chats: {}, contacts: {}, unsub: {} };
+// v1.8.0 adds bill history, customer tags, WhatsApp delivery receipts and
+// persistent scheduled broadcasts. Older store.json files are migrated below.
+const store = {
+  logs: [],
+  chats: {},
+  contacts: {},
+  unsub: {},
+  bills: [],
+  deliveries: [],
+  schedules: [],
+  templates: DEFAULT_TEMPLATE_SEED.map((template) => Object.assign({ createdAt: nowIso(), updatedAt: nowIso() }, template)),
+};
 const MAX_LOGS = 500;
 const MAX_CHAT_ITEMS = 100;
+const MAX_BILLS = 1000;
+const MAX_DELIVERIES = 1500;
+const MAX_SCHEDULES = 200;
+const MAX_TEMPLATES = 100;
 
 let broadcastJob = null; // { id, startedAt, total, sent, failed, done, results }
+let schedulerTimer = null;
+let schedulerRunning = false;
 
 // ---------------- store helpers ----------------
 try {
@@ -315,12 +345,27 @@ try {
       store.chats = loaded.chats && typeof loaded.chats === 'object' ? loaded.chats : {};
       store.contacts = loaded.contacts && typeof loaded.contacts === 'object' ? loaded.contacts : {};
       store.unsub = loaded.unsub && typeof loaded.unsub === 'object' ? loaded.unsub : {};
-      console.log('[store] loaded: ' + store.logs.length + ' logs, ' + Object.keys(store.contacts).length + ' contacts, ' + Object.keys(store.unsub).length + ' unsubscribed');
+      store.bills = Array.isArray(loaded.bills) ? loaded.bills : [];
+      store.deliveries = Array.isArray(loaded.deliveries) ? loaded.deliveries : [];
+      store.schedules = Array.isArray(loaded.schedules) ? loaded.schedules : [];
+      store.templates = Array.isArray(loaded.templates) ? loaded.templates : store.templates;
+      // Contacts created by older versions did not have a tags field.
+      Object.keys(store.contacts).forEach((number) => {
+        const contact = store.contacts[number];
+        if (contact && typeof contact === 'object') contact.tags = normalizeTags(contact.tags);
+      });
+      // A process crash can leave a schedule in running state. Make it due
+      // again rather than leaving it stuck forever (at-least-once delivery).
+      store.schedules.forEach((schedule) => {
+        if (schedule && schedule.status === 'running') schedule.status = 'scheduled';
+      });
+      console.log('[store] loaded: ' + store.logs.length + ' logs, ' + Object.keys(store.contacts).length + ' contacts, ' + Object.keys(store.unsub).length + ' unsubscribed, ' + store.bills.length + ' bills, ' + store.schedules.length + ' schedules, ' + store.templates.length + ' templates');
     }
   }
 } catch (e) {
   console.error('[store] load failed: ' + (e && e.message));
 }
+syncDefaultTemplate();
 
 let persistTimer = null;
 function persistStore() {
@@ -339,6 +384,211 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+// ---- v1.8.0: customer tags, bill history and delivery receipts ----
+function normalizeTags(value) {
+  const input = Array.isArray(value) ? value : String(value || '').split(/[,|]/);
+  const seen = new Set();
+  const tags = [];
+  input.forEach((tag) => {
+    const clean = String(tag || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      tags.push(clean);
+    }
+  });
+  return tags.slice(0, 12);
+}
+
+function ensureContact(number) {
+  if (!number) return null;
+  if (!store.contacts[number]) {
+    store.contacts[number] = {
+      name: '', source: '', lastText: '', lastTime: '', lastDir: '', unread: 0, tags: [],
+    };
+  }
+  const contact = store.contacts[number];
+  if (!Array.isArray(contact.tags)) contact.tags = normalizeTags(contact.tags);
+  return contact;
+}
+
+function billsForCustomer(number) {
+  return store.bills.filter((bill) => bill && bill.number === number);
+}
+
+function findTemplate(id) {
+  if (!id) return null;
+  const wanted = String(id).toLowerCase();
+  return store.templates.find((template) => template && (String(template.id).toLowerCase() === wanted || String(template.name || '').toLowerCase() === wanted)) || null;
+}
+
+function syncDefaultTemplate() {
+  const thankYou = store.templates.find((template) => template && template.id === 'thank_you');
+  DEFAULT_MESSAGE = thankYou && thankYou.body ? thankYou.body : DEFAULT_TEMPLATE_SEED[0].body;
+}
+
+function renderTemplate(template, number, raw, bill) {
+  const contact = store.contacts[number] || {};
+  const latest = billsForCustomer(number)[0] || {};
+  const parsed = typeof bill === 'string' ? parseBusyBill(bill) : bill || (raw ? parseBusyBill(raw) : {}) || {};
+  const customerName = parsed.name || contact.name || latest.name || 'Customer';
+  const invoice = parsed.invoice || latest.invoice || '';
+  const context = {
+    customer_name: customerName,
+    customer: customerName,
+    name: customerName,
+    number: number || '',
+    mobile: number || '',
+    invoice,
+    invoice_no: invoice,
+    bill_no: invoice,
+    amount: parsed.amount || latest.amount || '',
+    date: parsed.date || latest.date || '',
+    doc_type: parsed.docType || latest.docType || '',
+    file_link: parsed.fileLink || latest.fileLink || '',
+    message: String(raw || ''),
+    shop: PAYMENT_PAYEE_NAME,
+  };
+  const body = typeof template === 'string' ? template : String((template && template.body) || '');
+  return body.replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (match, key) => {
+    const normalized = key.toLowerCase().replace(/-/g, '_');
+    const value = context[normalized];
+    return value === undefined || value === null ? '' : String(value);
+  });
+}
+
+function recordBill(number, raw, status) {
+  if (!number || !raw) return null;
+  const parsed = parseBusyBill(raw);
+  const contact = ensureContact(number) || {};
+  const amountValue = parsed.amount ? Number(String(parsed.amount).replace(/,/g, '')) : null;
+  const entry = {
+    id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+    number,
+    name: parsed.name || contact.name || '',
+    invoice: parsed.invoice || '',
+    amount: parsed.amount || '',
+    amountValue: Number.isFinite(amountValue) ? amountValue : null,
+    date: parsed.date || '',
+    docType: parsed.docType || '',
+    fileLink: parsed.fileLink || '',
+    raw: String(raw || '').slice(0, 4000),
+    status: status || 'sent',
+    time: nowIso(),
+  };
+  store.bills.unshift(entry);
+  if (store.bills.length > MAX_BILLS) store.bills.length = MAX_BILLS;
+  persistStore();
+  return entry;
+}
+
+function updateBillStatus(id, status, error) {
+  if (!id) return;
+  const bill = store.bills.find((item) => item && item.id === id);
+  if (!bill) return;
+  bill.status = status;
+  bill.updatedAt = nowIso();
+  if (error) bill.error = String(error).slice(0, 500);
+  persistStore();
+}
+
+const DELIVERY_STATUS_BY_CODE = {
+  0: 'failed', // WhatsApp error
+  1: 'pending',
+  2: 'sent', // server acknowledgement
+  3: 'delivered',
+  4: 'read',
+  5: 'read', // played
+};
+
+function trackDelivery(key, meta) {
+  if (!key || !key.id) return null;
+  const id = String(key.id);
+  let delivery = store.deliveries.find((item) => item && item.id === id);
+  if (!delivery) {
+    delivery = {
+      id,
+      number: String((meta && meta.number) || (key.remoteJid || '').split('@')[0] || ''),
+      jid: String((meta && meta.jid) || key.remoteJid || ''),
+      source: String((meta && meta.source) || 'unknown'),
+      message: String((meta && meta.message) || '').slice(0, 2000),
+      jobId: meta && meta.jobId ? String(meta.jobId) : null,
+      scheduleId: meta && meta.scheduleId ? String(meta.scheduleId) : null,
+      status: 'sent',
+      rawStatus: 2,
+      sentAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    store.deliveries.unshift(delivery);
+    if (store.deliveries.length > MAX_DELIVERIES) store.deliveries.length = MAX_DELIVERIES;
+  }
+  persistStore();
+  return delivery;
+}
+
+function updateChatDelivery(deliveryId, status, time) {
+  if (!deliveryId) return;
+  Object.keys(store.chats).forEach((number) => {
+    (store.chats[number] || []).forEach((message) => {
+      if (String(message.deliveryId || '') === String(deliveryId)) {
+        message.deliveryStatus = status;
+        message.deliveryUpdatedAt = time;
+        if (status === 'delivered' && !message.deliveredAt) message.deliveredAt = time;
+        if (status === 'read' && !message.readAt) message.readAt = time;
+      }
+    });
+  });
+}
+
+function updateDeliveryFromEvent(update) {
+  if (!update) return;
+  const key = update.key || update;
+  const id = key && key.id;
+  const event = update.update && typeof update.update === 'object' ? update.update : update;
+  let rawStatus = event && event.status;
+  if (rawStatus === undefined && event && event.message) rawStatus = event.message.status;
+  if (!id || rawStatus === undefined || rawStatus === null) return;
+  const delivery = store.deliveries.find((item) => item && item.id === String(id));
+  if (!delivery) return; // never turn an incoming message into an outgoing receipt
+  let status = DELIVERY_STATUS_BY_CODE[Number(rawStatus)];
+  if (!status && typeof rawStatus === 'string') {
+    const normalized = rawStatus.toLowerCase();
+    if (normalized === 'delivered' || normalized === 'delivery_ack') status = 'delivered';
+    else if (normalized === 'read' || normalized === 'played') status = 'read';
+    else if (normalized === 'failed' || normalized === 'error') status = 'failed';
+    else if (normalized === 'sent' || normalized === 'server_ack') status = 'sent';
+    else if (normalized === 'pending') status = 'pending';
+  }
+  if (!status) return;
+  const time = nowIso();
+  delivery.status = status;
+  delivery.rawStatus = rawStatus;
+  delivery.updatedAt = time;
+  if (status === 'delivered') delivery.deliveredAt = delivery.deliveredAt || time;
+  if (status === 'read') {
+    delivery.readAt = delivery.readAt || time;
+    delivery.deliveredAt = delivery.deliveredAt || time;
+  }
+  if (status === 'failed' && event && event.error) delivery.error = String(event.error).slice(0, 500);
+  updateChatDelivery(String(id), status, time);
+  persistStore();
+}
+
+async function sendTracked(target, content, meta) {
+  const result = await sock.sendMessage(target, content);
+  if (result && result.key) {
+    trackDelivery(result.key, Object.assign({
+      number: normalizeNumber(target),
+      jid: target,
+    }, meta || {}));
+  }
+  return result;
+}
+
+function deliveryIdFromResult(result) {
+  return result && result.key && result.key.id ? String(result.key.id) : null;
+}
+
 function addLog(entry) {
   store.logs.unshift(Object.assign({ time: nowIso() }, entry));
   if (store.logs.length > MAX_LOGS) store.logs.length = MAX_LOGS;
@@ -352,8 +602,16 @@ function addChatMessage(number, dir, item) {
     text: item.text || '',
     media: item.media || null, // '/media/xxx.jpg' or null
     mediaKind: item.mediaKind || null,
+    documentName: item.documentName || null,
     time: nowIso(),
   };
+  if (item.deliveryId) {
+    msg.deliveryId = String(item.deliveryId);
+    const delivery = store.deliveries.find((item) => item && item.id === msg.deliveryId);
+    msg.deliveryStatus = delivery ? delivery.status : 'sent';
+    if (delivery && delivery.deliveredAt) msg.deliveredAt = delivery.deliveredAt;
+    if (delivery && delivery.readAt) msg.readAt = delivery.readAt;
+  }
   if (dir === 'in' && item.name) msg.name = item.name;
   if (!store.chats[number]) store.chats[number] = [];
   store.chats[number].push(msg);
@@ -361,7 +619,7 @@ function addChatMessage(number, dir, item) {
     store.chats[number] = store.chats[number].slice(-MAX_CHAT_ITEMS);
   }
 
-  const c = store.contacts[number] || { name: '', source: '' };
+  const c = ensureContact(number);
   if (dir === 'in' && item.name) c.name = item.name;
   c.lastText = msg.text || (msg.mediaKind ? '[' + msg.mediaKind + ']' : '');
   c.lastTime = msg.time;
@@ -579,8 +837,13 @@ function saveMediaFile(buffer, mime) {
 
 async function downloadIncomingMedia(m, mediaInfo) {
   if (!mediaInfo) return null;
-  // only download images/stickers for the dashboard; others just noted
-  if (mediaInfo.kind !== 'image' && mediaInfo.kind !== 'sticker') return null;
+  // Download images/stickers and PDF documents for the dashboard. Other
+  // document types are only noted in the chat to avoid saving arbitrary files.
+  const isPdf = mediaInfo.kind === 'document' && (
+    String(mediaInfo.mime || '').toLowerCase() === 'application/pdf' ||
+    /\.pdf$/i.test(String(mediaInfo.fileName || ''))
+  );
+  if (mediaInfo.kind !== 'image' && mediaInfo.kind !== 'sticker' && !isPdf) return null;
   try {
     const buf = await downloadMediaMessage(
       m,
@@ -589,8 +852,8 @@ async function downloadIncomingMedia(m, mediaInfo) {
       { logger, reuploadRequest: sock ? sock.updateMediaMessage : undefined }
     );
     if (buf && buf.length) {
-      const fname = saveMediaFile(buf, mediaInfo.mime);
-      return { media: '/media/' + fname, kind: mediaInfo.kind };
+      const fname = saveMediaFile(buf, mediaInfo.kind === 'document' ? 'application/pdf' : mediaInfo.mime);
+      return { media: '/media/' + fname, kind: mediaInfo.kind, fileName: mediaInfo.fileName || null };
     }
   } catch (e) {
     console.error('[MEDIA] download failed: ' + (e && e.message));
@@ -625,6 +888,60 @@ async function resolveImageBuffer(spec) {
 
 function imageContent(img, text) {
   return img ? { image: img.buffer, caption: text || undefined } : { text };
+}
+
+function normalizeRemoteUrl(value) {
+  let url = String(value || '').trim();
+  if (!url) return null;
+  if (/^files\.busy\.in\//i.test(url)) url = 'https://' + url;
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
+// PDF bills can come from BUSY's files.busy.in link, an explicit document URL,
+// or a dashboard file upload (base64). Keep the same 15 MB safety limit as photos.
+async function resolveDocumentBuffer(spec) {
+  if (!spec) return null;
+  let buffer;
+  let mime = 'application/pdf';
+  let fileName = String(spec.fileName || '');
+  if (spec.url) {
+    const url = normalizeRemoteUrl(spec.url);
+    if (!url) throw new Error('INVALID_PDF_URL');
+    const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error('PDF_DOWNLOAD_FAILED (HTTP ' + res.status + ')');
+    mime = String(res.headers.get('content-type') || 'application/pdf').split(';')[0].toLowerCase();
+    const looksPdf = /\.pdf(?:$|[?#])/i.test(url) || mime === 'application/pdf' || mime === 'application/octet-stream';
+    if (!looksPdf && mime !== 'application/pdf') throw new Error('URL is not a PDF (' + mime + ')');
+    buffer = Buffer.from(await res.arrayBuffer());
+    if (!fileName) {
+      try { fileName = decodeURIComponent(url.split('/').pop().split('?')[0]) || ''; } catch (_) {}
+    }
+  } else if (spec.base64) {
+    const value = String(spec.base64);
+    const match = /^data:([^;]+);base64,/.exec(value);
+    if (match) mime = match[1].toLowerCase();
+    buffer = Buffer.from(value.replace(/^data:[^;]*;base64,/, ''), 'base64');
+  } else {
+    return null;
+  }
+  if (!fileName) fileName = 'bill.pdf';
+  if (!buffer.length) throw new Error('EMPTY_PDF');
+  if (buffer.length > 15 * 1024 * 1024) throw new Error('PDF too large (max 15MB)');
+  // A PDF header may have a small amount of leading data in some BUSY exports.
+  if (!buffer.subarray(0, 1024).includes(Buffer.from('%PDF-'))) throw new Error('INVALID_PDF_FILE');
+  if (mime !== 'application/pdf' && mime !== 'application/octet-stream') throw new Error('INVALID_PDF_MIME');
+  fileName = fileName.replace(/[\/\\\u0000-\u001F]/g, '_');
+  if (!/\.pdf$/i.test(fileName)) fileName += '.pdf';
+  return { buffer, mime: 'application/pdf', fileName: fileName.slice(0, 180) };
+}
+
+function documentContent(doc, text) {
+  return doc ? {
+    document: doc.buffer,
+    mimetype: 'application/pdf',
+    fileName: doc.fileName || 'bill.pdf',
+    caption: text || undefined,
+  } : { text };
 }
 
 // optional API key protection for the new dashboard endpoints
@@ -711,7 +1028,13 @@ async function startSock() {
       if (type !== 'notify' || !Array.isArray(messages)) return;
       for (const m of messages) {
         try {
-          if (!m || !m.key || m.key.fromMe) continue;
+          if (!m || !m.key) continue;
+          if (m.key.fromMe) {
+            // Some Baileys versions deliver outgoing receipts through upsert
+            // instead of messages.update. Feed both shapes to the same tracker.
+            updateDeliveryFromEvent({ key: m.key, update: { status: m.status } });
+            continue;
+          }
           const jid = String(m.key.remoteJid || '');
           if (!jid) continue;
           if (
@@ -735,6 +1058,7 @@ async function startSock() {
             text,
             media: downloaded ? downloaded.media : null,
             mediaKind: mediaInfo ? mediaInfo.kind : null,
+            documentName: downloaded && downloaded.fileName ? downloaded.fileName : (mediaInfo && mediaInfo.fileName) || null,
             name: m.pushName || '',
             source: 'chat',
           });
@@ -745,9 +1069,10 @@ async function startSock() {
           if (plain && STOP_RE.test(plain)) {
             unsubscribeNumber(key, 'reply');
             try {
-              await sock.sendMessage(jid, { text: OPTOUT_CONFIRM_MESSAGE });
-              addChatMessage(key, 'out', { text: OPTOUT_CONFIRM_MESSAGE, source: 'optout' });
-              addLog({ source: 'optout', mobile: key, message: plain, status: 'unsubscribed' });
+              const confirmationResult = await sendTracked(jid, { text: OPTOUT_CONFIRM_MESSAGE }, { source: 'optout', message: OPTOUT_CONFIRM_MESSAGE });
+              const confirmationDeliveryId = deliveryIdFromResult(confirmationResult);
+              addChatMessage(key, 'out', { text: OPTOUT_CONFIRM_MESSAGE, deliveryId: confirmationDeliveryId, source: 'optout' });
+              addLog({ source: 'optout', mobile: key, message: plain, status: 'unsubscribed', deliveryId: confirmationDeliveryId });
             } catch (e) {
               addLog({ source: 'optout', mobile: key, message: plain, status: 'unsubscribed', error: 'CONFIRM_SEND_FAILED: ' + String((e && e.message) || e) });
             }
@@ -759,8 +1084,8 @@ async function startSock() {
           if (plain && START_RE.test(plain)) {
             if (resubscribeNumber(key)) {
               try {
-                await sock.sendMessage(jid, { text: RESUB_WELCOME_MESSAGE });
-                addChatMessage(key, 'out', { text: RESUB_WELCOME_MESSAGE, source: 'optin' });
+                const welcomeResult = await sendTracked(jid, { text: RESUB_WELCOME_MESSAGE }, { source: 'optin', message: RESUB_WELCOME_MESSAGE });
+                addChatMessage(key, 'out', { text: RESUB_WELCOME_MESSAGE, deliveryId: deliveryIdFromResult(welcomeResult), source: 'optin' });
               } catch (_) {}
             }
             addLog({ source: 'optin', mobile: key, message: plain, status: 'resubscribed' });
@@ -774,6 +1099,13 @@ async function startSock() {
           console.error('[INBOX] failed to process message: ' + (e && e.message));
         }
       }
+    });
+
+    // WhatsApp delivery/read receipts. Baileys exposes these as message
+    // updates; the tracker ignores unknown/incoming ids safely.
+    sock.ev.on('messages.update', (updates) => {
+      if (!Array.isArray(updates)) return;
+      updates.forEach(updateDeliveryFromEvent);
     });
   } catch (e) {
     console.error('[WA] failed to start: ' + (e && e.message));
@@ -790,35 +1122,70 @@ async function flushQueue() {
     const jid = normalizeJid(item.mobile);
     if (!jid) continue;
     const numKey = normalizeNumber(jid);
+    const source = item.source || 'busy';
     if (isUnsubscribed(numKey)) {
-      addLog({ source: 'busy', mobile: numKey, message: item.message, status: 'skipped', error: 'UNSUBSCRIBED' });
+      updateBillStatus(item.billId, 'skipped', 'UNSUBSCRIBED');
+      addLog({ source, mobile: numKey, message: item.message, status: 'skipped', error: 'UNSUBSCRIBED' });
       continue;
     }
     const check = await checkWhatsAppJid(jid);
     if (check.exists === false) {
       console.log('[SEND] skipped (number not on WhatsApp) -> ' + jid);
-      addLog({ source: 'busy', mobile: normalizeNumber(jid), message: item.message, status: 'failed', error: 'NOT_ON_WHATSAPP' });
+      updateBillStatus(item.billId, 'failed', 'NOT_ON_WHATSAPP');
+      addLog({ source, mobile: normalizeNumber(jid), message: item.message, status: 'failed', error: 'NOT_ON_WHATSAPP' });
       await new Promise((r) => setTimeout(r, 500));
       continue;
     }
     const target = check.exists === true ? check.jid : jid;
     let img = null;
+    let doc = null;
+    let documentError = null;
     if (item.image) {
       try { img = await resolveImageBuffer({ url: item.image }); } catch (e) { img = null; }
     }
+    if (item.document) {
+      try { doc = await resolveDocumentBuffer(item.document); }
+      catch (e) { documentError = e; }
+    }
     try {
-      await sock.sendMessage(target, imageContent(img, item.message));
+      if (item.documentPrimary && documentError) throw documentError;
+      let result;
+      const meta = { source, message: item.message || (doc ? '[PDF ' + (doc.fileName || 'bill.pdf') : '[photo]') };
+      if ((item.documentPrimary || !item.message) && doc) result = await sendTracked(target, documentContent(doc, item.message || ''), meta);
+      else result = await sendTracked(target, imageContent(img, item.message), meta);
+      const deliveryId = deliveryIdFromResult(result);
+      updateBillStatus(item.billId, 'sent');
       console.log('[SEND] ok -> ' + target);
-      addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'sent' });
-      addChatMessage(normalizeNumber(target), 'out', { text: item.message || '[photo]', mediaKind: img ? 'image' : null, source: 'busy' });
-      // v1.4.0: deliver the payment QR first, then the default template
+      addLog({ source, mobile: normalizeNumber(target), message: item.message || (doc ? '[PDF]' : '[photo]'), status: 'sent', deliveryId });
+      addChatMessage(normalizeNumber(target), 'out', {
+        text: item.message || (doc ? '[PDF ' + (doc.fileName || 'bill.pdf') + ']' : '[photo]'),
+        mediaKind: (item.documentPrimary || !item.message) && doc ? 'document' : img ? 'image' : null,
+        documentName: doc ? doc.fileName : null,
+        deliveryId,
+        source,
+      });
+      // An explicit/automatic PDF accompanies the bill as a separate document.
+      if (item.document && !item.documentPrimary) {
+        if (documentError) {
+          addLog({ source: 'document', mobile: normalizeNumber(target), message: '[PDF bill]', status: 'failed', error: String(documentError.message || documentError) });
+        } else {
+          await new Promise((r) => setTimeout(r, 800));
+          try {
+            const docResult = await sendTracked(target, documentContent(doc, item.documentCaption || ''), { source: 'document', message: '[PDF ' + doc.fileName + ']' });
+            addLog({ source: 'document', mobile: normalizeNumber(target), message: '[PDF ' + doc.fileName + ']', status: 'sent', deliveryId: deliveryIdFromResult(docResult) });
+            addChatMessage(normalizeNumber(target), 'out', { text: item.documentCaption || '[PDF ' + doc.fileName + ']', mediaKind: 'document', documentName: doc.fileName, deliveryId: deliveryIdFromResult(docResult), source: 'document' });
+          } catch (e2) {
+            addLog({ source: 'document', mobile: normalizeNumber(target), message: '[PDF bill]', status: 'failed', error: String((e2 && e2.message) || e2) });
+          }
+        }
+      }
       if (item.payment) {
         await new Promise((r) => setTimeout(r, 800));
         try {
-          await sock.sendMessage(target, { image: item.payment.buffer, caption: item.payment.caption, mimetype: 'image/png' });
+          const paymentResult = await sendTracked(target, { image: item.payment.buffer, caption: item.payment.caption, mimetype: 'image/png' }, { source: 'payment', message: '[UPI payment QR]' });
           console.log('[SEND] payment QR ok -> ' + target);
-          addLog({ source: 'payment', mobile: normalizeNumber(target), message: '[UPI QR ' + (item.payment.amount ? 'Rs. ' + item.payment.amount : 'open amount') + ' -> ' + PAYMENT_UPI_ID + ']', status: 'sent' });
-          addChatMessage(normalizeNumber(target), 'out', { text: item.payment.caption, mediaKind: 'image', source: 'payment' });
+          addLog({ source: 'payment', mobile: normalizeNumber(target), message: '[UPI QR ' + (item.payment.amount ? 'Rs. ' + item.payment.amount : 'open amount') + ' -> ' + PAYMENT_UPI_ID + ']', status: 'sent', deliveryId: deliveryIdFromResult(paymentResult) });
+          addChatMessage(normalizeNumber(target), 'out', { text: item.payment.caption, mediaKind: 'image', deliveryId: deliveryIdFromResult(paymentResult), source: 'payment' });
         } catch (e2) {
           console.error('[SEND] payment QR failed -> ' + target + ': ' + (e2 && e2.message));
           addLog({ source: 'payment', mobile: normalizeNumber(target), message: '[UPI payment QR]', status: 'failed', error: String((e2 && e2.message) || e2) });
@@ -827,10 +1194,10 @@ async function flushQueue() {
       if (item.extra) {
         await new Promise((r) => setTimeout(r, 800));
         try {
-          await sock.sendMessage(target, { text: item.extra });
+          const templateResult = await sendTracked(target, { text: item.extra }, { source: 'template', message: item.extra });
           console.log('[SEND] template ok -> ' + target);
-          addLog({ source: 'template', mobile: normalizeNumber(target), message: '[MA MANASHA default template]', status: 'sent' });
-          addChatMessage(normalizeNumber(target), 'out', { text: item.extra, source: 'template' });
+          addLog({ source: 'template', mobile: normalizeNumber(target), message: '[MA MANASHA default template]', status: 'sent', deliveryId: deliveryIdFromResult(templateResult) });
+          addChatMessage(normalizeNumber(target), 'out', { text: item.extra, deliveryId: deliveryIdFromResult(templateResult), source: 'template' });
         } catch (e2) {
           console.error('[SEND] template failed -> ' + target + ': ' + (e2 && e2.message));
           addLog({ source: 'template', mobile: normalizeNumber(target), message: '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
@@ -838,7 +1205,8 @@ async function flushQueue() {
       }
     } catch (e) {
       console.error('[SEND] failed -> ' + target + ': ' + (e && e.message));
-      addLog({ source: 'busy', mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
+      updateBillStatus(item.billId, 'failed', String((e && e.message) || e));
+      addLog({ source, mobile: normalizeNumber(target), message: item.message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
     }
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -866,6 +1234,8 @@ app.get('/status', (req, res) =>
     customers: Object.keys(store.contacts).length,
     unsubscribed: unsubCount(),
     unread: totalUnread(),
+    deliveries: store.deliveries.length,
+    scheduled: store.schedules.filter((schedule) => schedule && schedule.status === 'scheduled').length,
     uptime_seconds: Math.floor(process.uptime()),
   })
 );
@@ -891,11 +1261,111 @@ app.get('/logs', requireKey, (req, res) =>
   res.json({ count: store.logs.length, logs: store.logs })
 );
 
+// ---- v1.8.0: WhatsApp delivery report ----
+app.get('/deliveries', requireKey, (req, res) => {
+  const status = String(req.query.status || '').toLowerCase();
+  const number = String(req.query.number || '').trim();
+  const q = String(req.query.q || '').toLowerCase();
+  const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
+  const summary = { total: store.deliveries.length, sent: 0, delivered: 0, read: 0, failed: 0, pending: 0 };
+  store.deliveries.forEach((delivery) => {
+    if (!delivery) return;
+    if (Object.prototype.hasOwnProperty.call(summary, delivery.status)) summary[delivery.status]++;
+  });
+  const deliveries = store.deliveries
+    .filter((delivery) => {
+      if (!delivery) return false;
+      if (status && delivery.status !== status) return false;
+      if (number && delivery.number !== number) return false;
+      if (q && !(String(delivery.number || '') + ' ' + String(delivery.message || '') + ' ' + String(delivery.source || '')).toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => String(b.updatedAt || b.sentAt || '').localeCompare(String(a.updatedAt || a.sentAt || '')))
+    .slice(0, limit);
+  res.json({ success: true, count: deliveries.length, total: store.deliveries.length, summary, deliveries });
+});
+
+function buildAnalytics(requestedDays) {
+  const days = Math.max(7, Math.min(90, Number(requestedDays) || 7));
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const start = new Date(today.getTime() - (days - 1) * 86400000);
+  const daily = [];
+  const buckets = new Map();
+  for (let i = 0; i < days; i++) {
+    const date = new Date(start.getTime() + i * 86400000);
+    const bucket = { date: date.toISOString().slice(0, 10), sent: 0, delivered: 0, read: 0, failed: 0, bills: 0, replies: 0 };
+    daily.push(bucket);
+    buckets.set(bucket.date, bucket);
+  }
+  function add(iso, field, amount) {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return;
+    const bucket = buckets.get(date.toISOString().slice(0, 10));
+    if (bucket) bucket[field] += amount || 1;
+  }
+
+  // Logs without a delivery id are kept as a fallback for old entries. New
+  // sends are counted from their receipt records, avoiding double counting.
+  store.logs.forEach((log) => {
+    if (!log || log.deliveryId) return;
+    if (log.status === 'sent') add(log.time, 'sent');
+    if (log.status === 'failed') add(log.time, 'failed');
+  });
+  store.deliveries.forEach((delivery) => {
+    if (!delivery) return;
+    add(delivery.sentAt || delivery.updatedAt, 'sent');
+    if (delivery.deliveredAt) add(delivery.deliveredAt, 'delivered');
+    if (delivery.readAt) add(delivery.readAt, 'read');
+    if (delivery.status === 'failed') add(delivery.updatedAt || delivery.sentAt, 'failed');
+  });
+  let periodBillValue = 0;
+  store.bills.forEach((bill) => {
+    if (!bill) return;
+    add(bill.time, 'bills');
+    const date = new Date(bill.time);
+    const bucket = !Number.isNaN(date.getTime()) && buckets.get(date.toISOString().slice(0, 10));
+    if (bucket) periodBillValue += Number(bill.amountValue) || 0;
+  });
+  Object.keys(store.chats).forEach((number) => {
+    (store.chats[number] || []).forEach((message) => {
+      if (message && message.dir === 'in') add(message.time, 'replies');
+    });
+  });
+  const sum = (field) => daily.reduce((total, bucket) => total + bucket[field], 0);
+  const contacts = Object.keys(store.contacts);
+  const summary = {
+    customers: contacts.length,
+    activeCustomers: contacts.filter((number) => !isUnsubscribed(number)).length,
+    unsubscribed: unsubCount(),
+    messagesSent: sum('sent'),
+    delivered: sum('delivered'),
+    read: sum('read'),
+    failed: sum('failed'),
+    bills: sum('bills'),
+    billValue: Number(periodBillValue.toFixed(2)),
+    replies: sum('replies'),
+    trackedDeliveries: store.deliveries.length,
+    scheduled: store.schedules.filter((schedule) => schedule && schedule.status === 'scheduled').length,
+    templates: store.templates.length,
+    totalBills: store.bills.length,
+    totalBillValue: Number(store.bills.reduce((total, bill) => total + (Number(bill && bill.amountValue) || 0), 0).toFixed(2)),
+  };
+  return { days, start: start.toISOString(), generatedAt: nowIso(), summary, daily };
+}
+
+app.get('/analytics', requireKey, (req, res) => {
+  const report = buildAnalytics(req.query.days);
+  res.json(Object.assign({ success: true }, report));
+});
+
 // ---- customer chats (replies) ----
 app.get('/chats', requireKey, (req, res) => {
   const contacts = Object.keys(store.contacts)
     .map((number) => {
-      const c = store.contacts[number];
+      const c = ensureContact(number) || {};
+      const bills = billsForCustomer(number);
       return {
         number,
         name: c.name || '',
@@ -903,7 +1373,11 @@ app.get('/chats', requireKey, (req, res) => {
         lastTime: c.lastTime || '',
         lastDir: c.lastDir || '',
         unread: c.unread || 0,
+        tags: c.tags || [],
         unsubscribed: Boolean(store.unsub[number]),
+        billCount: bills.length,
+        lastBillAt: bills.length ? bills[0].time : '',
+        totalBillAmount: bills.reduce((sum, bill) => sum + (Number(bill.amountValue) || 0), 0),
       };
     })
     .sort((a, b) => String(b.lastTime).localeCompare(String(a.lastTime)));
@@ -917,6 +1391,44 @@ app.post('/chats/read', requireKey, (req, res) => {
     persistStore();
   }
   res.json({ success: true });
+});
+
+// ---- v1.8.0: customer tags + complete available history ----
+app.get('/customers/history', requireKey, (req, res) => {
+  const number = String(req.query.number || '').trim();
+  if (!number || !store.contacts[number]) {
+    return res.status(404).json({ success: false, error: 'CUSTOMER_NOT_FOUND' });
+  }
+  const contact = ensureContact(number);
+  res.json({
+    success: true,
+    number,
+    contact: Object.assign({}, contact, { unsubscribed: isUnsubscribed(number) }),
+    messages: store.chats[number] || [],
+    bills: billsForCustomer(number),
+  });
+});
+
+app.post('/customers/tags', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const number = String(body.number || '').trim();
+  const contact = store.contacts[number] && ensureContact(number);
+  if (!number || !contact) {
+    return res.status(404).json({ success: false, error: 'CUSTOMER_NOT_FOUND' });
+  }
+  let tags;
+  if (Array.isArray(body.tags) || typeof body.tags === 'string') {
+    tags = normalizeTags(body.tags); // replace the tag list
+  } else {
+    const current = (contact.tags || []).slice();
+    const add = normalizeTags(body.add);
+    const remove = new Set(normalizeTags(body.remove).map((tag) => tag.toLowerCase()));
+    tags = normalizeTags(current.concat(add).filter((tag) => !remove.has(tag.toLowerCase())));
+  }
+  contact.tags = tags;
+  persistStore();
+  addLog({ source: 'dashboard', mobile: number, message: '[tags: ' + (tags.join(', ') || 'none') + ']', status: 'tagged' });
+  res.json({ success: true, number, tags });
 });
 
 // ---- customer management (v1.5.0): rename / delete / CSV export ----
@@ -940,6 +1452,8 @@ app.post('/customers/delete', requireKey, (req, res) => {
   delete store.contacts[number];
   if (store.chats[number]) delete store.chats[number];
   if (store.unsub[number]) delete store.unsub[number];
+  store.bills = store.bills.filter((bill) => bill && bill.number !== number);
+  store.deliveries = store.deliveries.filter((delivery) => delivery && delivery.number !== number);
   persistStore();
   addLog({ source: 'dashboard', mobile: number, message: '[customer deleted]', status: 'deleted' });
   res.json({ success: true, number });
@@ -947,15 +1461,19 @@ app.post('/customers/delete', requireKey, (req, res) => {
 
 app.get('/customers/export', requireKey, (req, res) => {
   const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const rows = [['Number', 'Name', 'Source', 'Unsubscribed', 'Unread', 'LastText', 'LastTime']];
+  const rows = [['Number', 'Name', 'Source', 'Tags', 'Unsubscribed', 'Unread', 'Bills', 'TotalBillAmount', 'LastText', 'LastTime']];
   Object.keys(store.contacts).forEach((n) => {
-    const c = store.contacts[n];
+    const c = ensureContact(n) || {};
+    const bills = billsForCustomer(n);
     rows.push([
       n,
       c.name || '',
       c.source || '',
+      (c.tags || []).join(' | '),
       isUnsubscribed(n) ? 'true' : 'false',
       c.unread || 0,
+      bills.length,
+      bills.reduce((sum, bill) => sum + (Number(bill.amountValue) || 0), 0).toFixed(2),
       c.lastText || '',
       c.lastTime || '',
     ]);
@@ -977,6 +1495,10 @@ app.get('/customers/backup', requireKey, (req, res) => {
     contacts: store.contacts,
     chats: store.chats,
     unsub: store.unsub,
+    bills: store.bills,
+    deliveries: store.deliveries,
+    schedules: store.schedules,
+    templates: store.templates,
   };
   const stamp = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -1022,6 +1544,7 @@ app.post('/customers/restore', requireKey, (req, res) => {
         lastTime: String(b.lastTime || ''),
         lastDir: String(b.lastDir || ''),
         unread: Number(b.unread) || 0,
+        tags: normalizeTags(b.tags),
       };
       contactsAdded++;
     } else {
@@ -1035,6 +1558,7 @@ app.post('/customers/restore', requireKey, (req, res) => {
       }
       // unread never decreases during a restore
       if ((Number(b.unread) || 0) > (cur.unread || 0)) cur.unread = Number(b.unread);
+      cur.tags = normalizeTags((cur.tags || []).concat(normalizeTags(b.tags)));
       contactsUpdated++;
     }
     // /chats exports carry the STOP flag on the contact itself
@@ -1061,6 +1585,9 @@ app.post('/customers/restore', requireKey, (req, res) => {
         text: String(m.text || ''),
         media: m.media || null,
         mediaKind: m.mediaKind || null,
+        documentName: m.documentName || null,
+        deliveryId: m.deliveryId || null,
+        deliveryStatus: m.deliveryStatus || (m.deliveryId ? 'sent' : null),
         time: String(m.time || ''),
       });
       messagesAdded++;
@@ -1078,6 +1605,87 @@ app.post('/customers/restore', requireKey, (req, res) => {
     }
   });
 
+  // v1.8.0 backup sections are optional so old v1.6/v1.7 files still restore.
+  let billsAdded = 0;
+  const billKeys = new Set(store.bills.map((bill) => String(bill && (bill.id || ((bill.number || '') + '|' + (bill.invoice || '') + '|' + (bill.time || ''))))));
+  if (Array.isArray(body.bills)) {
+    body.bills.forEach((bill) => {
+      if (!bill || typeof bill !== 'object') return;
+      const number = String(bill.number || '');
+      if (!validKey(number)) return;
+      const key = String(bill.id || (number + '|' + (bill.invoice || '') + '|' + (bill.time || '')));
+      if (billKeys.has(key)) return;
+      billKeys.add(key);
+      store.bills.push(Object.assign({}, bill, {
+        id: key,
+        number,
+        raw: String(bill.raw || '').slice(0, 4000),
+        amountValue: Number(bill.amountValue) || null,
+      }));
+      billsAdded++;
+    });
+    store.bills.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+    if (store.bills.length > MAX_BILLS) store.bills.length = MAX_BILLS;
+  }
+
+  let deliveriesAdded = 0;
+  const deliveryIds = new Set(store.deliveries.map((delivery) => String(delivery && delivery.id)));
+  if (Array.isArray(body.deliveries)) {
+    body.deliveries.forEach((delivery) => {
+      if (!delivery || !delivery.id || deliveryIds.has(String(delivery.id))) return;
+      deliveryIds.add(String(delivery.id));
+      store.deliveries.push(Object.assign({}, delivery, { id: String(delivery.id) }));
+      deliveriesAdded++;
+    });
+    store.deliveries.sort((a, b) => String(b.sentAt || b.updatedAt || '').localeCompare(String(a.sentAt || a.updatedAt || '')));
+    if (store.deliveries.length > MAX_DELIVERIES) store.deliveries.length = MAX_DELIVERIES;
+  }
+
+  let schedulesAdded = 0;
+  const scheduleIds = new Set(store.schedules.map((schedule) => String(schedule && schedule.id)));
+  if (Array.isArray(body.schedules)) {
+    body.schedules.forEach((schedule) => {
+      if (!schedule || !schedule.id || scheduleIds.has(String(schedule.id))) return;
+      if (!schedule.message && !schedule.imageUrl && !schedule.documentUrl) return;
+      const runAt = new Date(schedule.runAt);
+      if (Number.isNaN(runAt.getTime())) return;
+      scheduleIds.add(String(schedule.id));
+      store.schedules.push(Object.assign({}, schedule, {
+        id: String(schedule.id),
+        runAt: runAt.toISOString(),
+        status: schedule.status === 'scheduled' || schedule.status === 'running' ? 'scheduled' : String(schedule.status || 'scheduled'),
+        tags: normalizeTags(schedule.tags),
+        numbers: Array.isArray(schedule.numbers) ? schedule.numbers.map((n) => normalizeNumber(n)).filter(Boolean) : [],
+      }));
+      schedulesAdded++;
+    });
+    if (store.schedules.length > MAX_SCHEDULES) store.schedules.length = MAX_SCHEDULES;
+  }
+
+  let templatesAdded = 0;
+  let templatesUpdated = 0;
+  if (Array.isArray(body.templates)) {
+    body.templates.forEach((template) => {
+      if (!template || typeof template !== 'object') return;
+      const name = String(template.name || '').trim().slice(0, 80);
+      const text = String(template.body || '').trim();
+      if (!name || !text) return;
+      const id = String(template.id || (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)));
+      const existing = findTemplate(id);
+      if (existing) {
+        existing.name = name;
+        existing.body = text;
+        existing.updatedAt = template.updatedAt || nowIso();
+        templatesUpdated++;
+      } else {
+        store.templates.push(Object.assign({}, template, { id, name, body: text, createdAt: template.createdAt || nowIso(), updatedAt: template.updatedAt || nowIso() }));
+        templatesAdded++;
+      }
+    });
+    if (store.templates.length > MAX_TEMPLATES) store.templates.length = MAX_TEMPLATES;
+  }
+  syncDefaultTemplate();
+
   persistStore();
   addLog({ source: 'dashboard', mobile: '', message: '[backup restored: +' + contactsAdded + ' new, ~' + contactsUpdated + ' updated]', status: 'restored' });
   res.json({
@@ -1088,6 +1696,11 @@ app.post('/customers/restore', requireKey, (req, res) => {
     chatsMerged,
     messagesAdded,
     unsubscribedAdded: unsubAdded,
+    billsAdded,
+    deliveriesAdded,
+    schedulesAdded,
+    templatesAdded,
+    templatesUpdated,
     totalCustomers: Object.keys(store.contacts).length,
   });
 });
@@ -1124,9 +1737,10 @@ function parseCsvRows(text) {
 // edit it in Excel and upload it back via /customers/import.
 app.get('/broadcast/list', requireKey, (req, res) => {
   const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const rows = [['Number', 'Name', 'Status']];
+  const rows = [['Number', 'Name', 'Tags', 'Status']];
   Object.keys(store.contacts).forEach((n) => {
-    rows.push([n, store.contacts[n].name || '', store.unsub[n] ? 'STOP' : 'Active']);
+    const contact = ensureContact(n) || {};
+    rows.push([n, contact.name || '', (contact.tags || []).join(' | '), store.unsub[n] ? 'STOP' : 'Active']);
   });
   const csv = '\uFEFF' + rows.map((r) => r.map(q).join(',')).join('\r\n');
   const stamp = new Date().toISOString().slice(0, 10);
@@ -1154,6 +1768,7 @@ app.post('/customers/import', requireKey, (req, res) => {
   const head = rows[0].map((h) => h.trim().toLowerCase());
   let numCol = head.indexOf('number');
   let nameCol = head.indexOf('name');
+  const tagsCol = head.indexOf('tags');
   let statusCol = head.indexOf('status');
   const unsubCol = head.indexOf('unsubscribed');
   if (statusCol < 0 && unsubCol >= 0) statusCol = unsubCol;
@@ -1173,13 +1788,16 @@ app.post('/customers/import', requireKey, (req, res) => {
     const num = normalizeNumber(numCol >= 0 ? cells[numCol] : cells[0]);
     if (!num) { invalid++; continue; }
     const name = nameCol >= 0 && cells[nameCol] ? String(cells[nameCol]).trim().slice(0, 60) : '';
+    const importedTags = tagsCol >= 0 && cells[tagsCol] ? normalizeTags(cells[tagsCol]) : [];
     const stopVal = statusCol >= 0 && cells[statusCol] ? String(cells[statusCol]).trim().toLowerCase() : '';
     const isStop = /stop|true|unsub|yes|1/.test(stopVal);
     if (!store.contacts[num]) {
-      store.contacts[num] = { name, source: 'import', lastText: '', lastTime: '', lastDir: '', unread: 0 };
+      store.contacts[num] = { name, source: 'import', lastText: '', lastTime: '', lastDir: '', unread: 0, tags: importedTags };
       added++;
     } else {
-      if (name && !store.contacts[num].name) store.contacts[num].name = name;
+      const contact = ensureContact(num);
+      if (name && !contact.name) contact.name = name;
+      if (tagsCol >= 0) contact.tags = normalizeTags((contact.tags || []).concat(importedTags));
       updated++;
     }
     if (isStop && !store.unsub[num]) {
@@ -1192,12 +1810,69 @@ app.post('/customers/import', requireKey, (req, res) => {
   res.json({ success: true, added, updated, invalid, stopMarked, totalCustomers: Object.keys(store.contacts).length });
 });
 
-// ---- reply to one customer from the dashboard ----
+// ---- v1.8.0: editable message templates ----
+app.get('/templates', requireKey, (req, res) => {
+  res.json({ success: true, count: store.templates.length, templates: store.templates });
+});
+
+app.post('/templates', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const name = String(body.name || '').trim().slice(0, 80);
+  const text = String(body.body || body.message || '').trim();
+  if (!name || !text) return res.status(400).json({ success: false, error: 'MISSING_TEMPLATE_FIELDS', detail: 'Template name and body are required.' });
+  if (text.length > 5000) return res.status(400).json({ success: false, error: 'TEMPLATE_TOO_LONG' });
+  const id = String(body.id || '').trim();
+  const existing = id ? findTemplate(id) : null;
+  if (id && !existing) return res.status(404).json({ success: false, error: 'TEMPLATE_NOT_FOUND' });
+  const duplicate = store.templates.find((template) => template && String(template.name || '').toLowerCase() === name.toLowerCase() && String(template.id) !== String(existing ? existing.id : id));
+  if (duplicate) return res.status(409).json({ success: false, error: 'TEMPLATE_NAME_EXISTS' });
+  const template = existing || {
+    id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+    createdAt: nowIso(),
+  };
+  template.name = name;
+  template.body = text;
+  template.updatedAt = nowIso();
+  if (!existing) store.templates.unshift(template);
+  if (store.templates.length > MAX_TEMPLATES) store.templates.length = MAX_TEMPLATES;
+  syncDefaultTemplate();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[template saved: ' + name + ']', status: 'template_saved', templateId: template.id });
+  res.json({ success: true, template });
+});
+
+app.post('/templates/render', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const template = findTemplate(body.templateId || body.id);
+  if (!template) return res.status(404).json({ success: false, error: 'TEMPLATE_NOT_FOUND' });
+  const number = String(body.number || body.mobile || '').trim();
+  res.json({ success: true, text: renderTemplate(template, number, body.message || body.raw || '', body.bill || null) });
+});
+
+function deleteTemplate(req, res) {
+  const id = String((req.params && req.params.id) || (req.body && (req.body.id || req.body.templateId)) || '').trim();
+  const template = findTemplate(id);
+  if (!template) return res.status(404).json({ success: false, error: 'TEMPLATE_NOT_FOUND' });
+  store.templates = store.templates.filter((item) => item !== template);
+  syncDefaultTemplate();
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[template deleted: ' + template.name + ']', status: 'template_deleted', templateId: template.id });
+  res.json({ success: true, id: template.id });
+}
+app.post('/templates/delete', requireKey, deleteTemplate);
+app.delete('/templates/:id', requireKey, deleteTemplate);
+
+// ---- reply to one customer from the dashboard (photo or PDF) ----
 app.post('/reply', requireKey, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const message = String(body.message || '').trim();
-  if (!message && !body.imageUrl && !body.imageBase64) {
+  let message = String(body.message || '').trim();
+  const hasImage = Boolean(body.imageUrl || body.imageBase64);
+  const hasDocument = Boolean(body.documentUrl || body.documentBase64);
+  if (!message && !hasImage && !hasDocument && !body.templateId && !body.template_id) {
     return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
+  }
+  if (hasImage && hasDocument) {
+    return res.status(400).json({ success: false, error: 'MULTIPLE_ATTACHMENTS', detail: 'Choose either one photo or one PDF, not both.' });
   }
   if (!sock || state !== 'connected') {
     return res.status(503).json({ success: false, error: 'WHATSAPP_NOT_CONNECTED' });
@@ -1215,26 +1890,208 @@ app.post('/reply', requireKey, async (req, res) => {
   }
   if (!jid) return res.status(400).json({ success: false, error: 'MISSING_MOBILE' });
 
+  const selectedTemplate = findTemplate(body.templateId || body.template_id);
+  if ((body.templateId || body.template_id) && !selectedTemplate) {
+    return res.status(404).json({ success: false, error: 'TEMPLATE_NOT_FOUND' });
+  }
+  if (selectedTemplate) {
+    message = renderTemplate({ body: body.templateBody || selectedTemplate.body }, normalizeNumber(jid), body.rawMessage || '');
+  }
+  if (!message && !hasImage && !hasDocument) {
+    return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
+  }
+
   let img = null;
+  let doc = null;
   try {
-    img = await resolveImageBuffer(body.imageUrl ? { url: body.imageUrl } : body.imageBase64 ? { base64: body.imageBase64 } : null);
+    if (hasImage) img = await resolveImageBuffer(body.imageUrl ? { url: body.imageUrl } : { base64: body.imageBase64 });
+    if (hasDocument) doc = await resolveDocumentBuffer({
+      url: body.documentUrl,
+      base64: body.documentBase64,
+      fileName: body.documentName || 'bill.pdf',
+    });
   } catch (e) {
-    return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
+    return res.status(400).json({ success: false, error: hasDocument ? 'INVALID_PDF' : 'INVALID_IMAGE', detail: String(e.message || e) });
   }
 
   try {
-    await sock.sendMessage(jid, imageContent(img, message));
+    const content = doc ? documentContent(doc, message) : imageContent(img, message);
+    const result = await sendTracked(jid, content, { source: 'dashboard', message: message || (doc ? '[PDF ' + doc.fileName + ']' : '[photo]') });
     const number = normalizeNumber(jid);
-    addLog({ source: 'dashboard', mobile: number, message: message || '[photo]', status: 'sent' });
-    addChatMessage(number, 'out', { text: message, mediaKind: img ? 'image' : null, source: 'dashboard' });
-    return res.json({ success: true, to: jid });
+    const deliveryId = deliveryIdFromResult(result);
+    const fallback = doc ? '[PDF ' + doc.fileName + ']' : '[photo]';
+    addLog({ source: 'dashboard', mobile: number, message: message || fallback, status: 'sent', deliveryId });
+    addChatMessage(number, 'out', {
+      text: message || fallback,
+      mediaKind: doc ? 'document' : img ? 'image' : null,
+      documentName: doc ? doc.fileName : null,
+      deliveryId,
+      source: 'dashboard',
+    });
+    return res.json({ success: true, to: jid, deliveryId, document: doc ? doc.fileName : null, templateId: selectedTemplate ? selectedTemplate.id : null });
   } catch (e) {
-    addLog({ source: 'dashboard', mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e) });
+    addLog({ source: 'dashboard', mobile: normalizeNumber(jid), message: message || (doc ? '[PDF]' : '[photo]'), status: 'failed', error: String((e && e.message) || e) });
     return res.status(500).json({ success: false, error: 'SEND_FAILED', detail: String((e && e.message) || e) });
   }
 });
 
-// ---- broadcast to ALL customers (background job with progress) ----
+// ---- reusable broadcast jobs + v1.8.0 scheduled broadcasts ----
+function broadcastError(code, detail, status) {
+  const error = new Error(detail || code);
+  error.code = code;
+  error.status = status || 400;
+  return error;
+}
+
+function resolveBroadcastTargets(body) {
+  const rawNumbers = Array.isArray(body.numbers)
+    ? body.numbers
+    : typeof body.numbers === 'string' ? body.numbers.split(',') : [];
+  const rawTags = Array.isArray(body.tags) ? body.tags : typeof body.tags === 'string' ? body.tags.split(/[,|]/) : [];
+  let targets = [];
+  if (rawNumbers.length) {
+    targets = rawNumbers.map((n) => normalizeNumber(n)).filter((n) => n && /^[0-9]+$/.test(n));
+  } else if (rawTags.length) {
+    const wanted = normalizeTags(rawTags).map((tag) => tag.toLowerCase());
+    targets = Object.keys(store.contacts).filter((number) => {
+      if (!/^[0-9]+$/.test(number)) return false;
+      const contact = ensureContact(number) || {};
+      const tags = (contact.tags || []).map((tag) => String(tag).toLowerCase());
+      return wanted.every((tag) => tags.includes(tag));
+    });
+  } else {
+    targets = Object.keys(store.contacts).filter((n) => /^[0-9]+$/.test(n));
+  }
+  targets = Array.from(new Set(targets));
+  const skippedUnsub = targets.filter((number) => isUnsubscribed(number)).length;
+  return { targets: targets.filter((number) => !isUnsubscribed(number)), skippedUnsub };
+}
+
+async function prepareBroadcast(body) {
+  let message = String(body.message || '').trim();
+  const hasImage = Boolean(body.imageUrl || body.imageBase64);
+  const hasDocument = Boolean(body.documentUrl || body.documentBase64);
+  if (!message && !hasImage && !hasDocument && !body.templateId && !body.template_id) throw broadcastError('MISSING_MESSAGE', 'Message or an attachment is required.');
+  if (hasImage && hasDocument) throw broadcastError('MULTIPLE_ATTACHMENTS', 'Choose either one photo or one PDF, not both.');
+  const selectedTemplate = findTemplate(body.templateId || body.template_id);
+  if ((body.templateId || body.template_id) && !selectedTemplate) throw broadcastError('TEMPLATE_NOT_FOUND', 'Template not found.', 404);
+  if (selectedTemplate) message = String(body.templateBody || selectedTemplate.body || '').trim();
+  if (!message && !hasImage && !hasDocument) throw broadcastError('MISSING_MESSAGE', 'Rendered template is empty.');
+  const selection = resolveBroadcastTargets(body);
+  if (!selection.targets.length) {
+    const hint = selection.skippedUnsub
+      ? 'All ' + selection.skippedUnsub + ' selected customer(s) replied STOP.'
+      : 'No receivable customers match this audience.';
+    throw broadcastError('NO_CUSTOMERS', hint);
+  }
+  let img = null;
+  let doc = null;
+  try {
+    if (hasImage) img = await resolveImageBuffer(body.imageUrl ? { url: body.imageUrl } : { base64: body.imageBase64 });
+    if (hasDocument) doc = await resolveDocumentBuffer({
+      url: body.documentUrl,
+      base64: body.documentBase64,
+      fileName: body.documentName || 'broadcast.pdf',
+    });
+  } catch (e) {
+    throw broadcastError(hasDocument ? 'INVALID_PDF' : 'INVALID_IMAGE', String(e.message || e));
+  }
+  return {
+    message,
+    img,
+    doc,
+    targets: selection.targets,
+    skippedUnsub: selection.skippedUnsub,
+    template: selectedTemplate ? { id: selectedTemplate.id, body: String(body.templateBody || selectedTemplate.body || '') } : null,
+    rawMessage: String(body.rawMessage || ''),
+  };
+}
+
+function broadcastContent(prepared, text) {
+  return prepared.doc ? documentContent(prepared.doc, text) : imageContent(prepared.img, text);
+}
+
+function startBroadcastJob(prepared, options) {
+  const opts = options || {};
+  const job = {
+    id: Date.now(),
+    startedAt: nowIso(),
+    total: prepared.targets.length,
+    sent: 0,
+    failed: 0,
+    done: false,
+    skippedUnsub: prepared.skippedUnsub,
+    scheduleId: opts.scheduleId || null,
+    results: [],
+  };
+  broadcastJob = job;
+  const promise = (async () => {
+    const baseText = prepared.message;
+    for (const num of prepared.targets) {
+      const text = prepared.template
+        ? renderTemplate({ body: prepared.template.body }, num, prepared.rawMessage || '')
+        : baseText;
+      const fallback = prepared.doc ? '[PDF ' + prepared.doc.fileName + ']' : prepared.img ? '[photo]' : text ? '[message]' : '[empty message]';
+      if (opts.scheduleId) {
+        const schedule = store.schedules.find((item) => String(item.id) === String(opts.scheduleId));
+        if (schedule && schedule.status === 'cancelled') {
+          job.cancelled = true;
+          break;
+        }
+      }
+      if (!sock || state !== 'connected') {
+        job.results.push({ number: num, ok: false, error: 'WHATSAPP_DISCONNECTED' });
+        job.failed++;
+        continue;
+      }
+      const jid = num + '@s.whatsapp.net';
+      try {
+        let timer;
+        const result = await Promise.race([
+          sendTracked(jid, broadcastContent(prepared, text), {
+            source: opts.scheduleId ? 'scheduled' : 'broadcast',
+            message: text || fallback,
+            jobId: job.id,
+            scheduleId: opts.scheduleId || null,
+          }),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('SEND_TIMEOUT')), 45000); }),
+        ]).finally(() => clearTimeout(timer));
+        const deliveryId = deliveryIdFromResult(result);
+        job.sent++;
+        job.results.push({ number: num, ok: true, deliveryId });
+        addChatMessage(num, 'out', {
+          text: text || fallback,
+          mediaKind: prepared.doc ? 'document' : prepared.img ? 'image' : null,
+          documentName: prepared.doc ? prepared.doc.fileName : null,
+          deliveryId,
+          source: opts.scheduleId ? 'scheduled' : 'broadcast',
+        });
+        addLog({ source: 'broadcast', mobile: num, message: text || fallback, status: 'sent', deliveryId, scheduleId: opts.scheduleId || null });
+      } catch (e) {
+        job.failed++;
+        job.results.push({ number: num, ok: false, error: String((e && e.message) || e) });
+        addLog({ source: 'broadcast', mobile: num, message: text || fallback, status: 'failed', error: String((e && e.message) || e), scheduleId: opts.scheduleId || null });
+      }
+      await new Promise((r) => setTimeout(r, 700)); // anti-flood delay
+    }
+    job.done = true;
+    job.finishedAt = nowIso();
+    if (opts.scheduleId) {
+      const schedule = store.schedules.find((item) => String(item.id) === String(opts.scheduleId));
+      if (schedule) {
+        schedule.status = job.cancelled || schedule.status === 'cancelled' ? 'cancelled' : job.failed && !job.sent ? 'failed' : 'completed';
+        schedule.finishedAt = job.finishedAt;
+        schedule.jobId = String(job.id);
+        schedule.sent = job.sent;
+        schedule.failed = job.failed;
+      }
+    }
+    console.log('[BROADCAST] finished: ' + job.sent + ' sent, ' + job.failed + ' failed');
+    persistStore();
+  })();
+  return { job, promise };
+}
+
 app.post('/broadcast', requireKey, async (req, res) => {
   if (!sock || state !== 'connected') {
     return res.status(503).json({ success: false, error: 'WHATSAPP_NOT_CONNECTED' });
@@ -1243,81 +2100,112 @@ app.post('/broadcast', requireKey, async (req, res) => {
     return res.status(409).json({ success: false, error: 'BROADCAST_ALREADY_RUNNING', progress: broadcastJob });
   }
   const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const message = String(body.message || '').trim();
-  if (!message && !body.imageUrl && !body.imageBase64) {
-    return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
-  }
-
-  const unsubFilter = (n) => !store.unsub[n];
-  let targets = [];
-  let skippedUnsub = 0;
-  if (Array.isArray(body.numbers) && body.numbers.length) {
-    targets = body.numbers.map((n) => normalizeNumber(n)).filter((n) => n && /^[0-9]+$/.test(n));
-  } else {
-    targets = Object.keys(store.contacts).filter((n) => /^[0-9]+$/.test(n));
-  }
-  skippedUnsub = targets.filter((n) => !unsubFilter(n)).length;
-  targets = targets.filter(unsubFilter); // STOP-koro customer auto-skip
-  if (!targets.length) {
-    const err = { success: false, error: 'NO_CUSTOMERS' };
-    if (skippedUnsub) {
-      err.hint = 'All ' + skippedUnsub + ' customer(s) replied STOP (unsubscribed). Nothing to send.';
-    } else {
-      err.hint = 'Customer list builds automatically from BUSY bills and customer replies. Send a bill first or wait for replies.';
-    }
-    return res.status(400).json(err);
-  }
-
-  let img = null;
   try {
-    img = await resolveImageBuffer(body.imageUrl ? { url: body.imageUrl } : body.imageBase64 ? { base64: body.imageBase64 } : null);
+    const prepared = await prepareBroadcast(body);
+    const started = startBroadcastJob(prepared, {});
+    res.json({ success: true, started: true, jobId: started.job.id, total: started.job.total, skipped_unsubscribed: started.job.skippedUnsub });
   } catch (e) {
-    return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
+    res.status(e.status || 400).json({ success: false, error: e.code || 'BROADCAST_FAILED', detail: String(e.message || e), hint: e.code === 'NO_CUSTOMERS' ? e.message : undefined });
   }
-
-  broadcastJob = {
-    id: Date.now(),
-    startedAt: nowIso(),
-    total: targets.length,
-    sent: 0,
-    failed: 0,
-    done: false,
-    skippedUnsub,
-    results: [],
-  };
-  res.json({ success: true, started: true, jobId: broadcastJob.id, total: targets.length, skipped_unsubscribed: skippedUnsub });
-
-  (async () => {
-    const text = message; // may be '' when only a photo is sent
-    for (const num of targets) {
-      if (!sock || state !== 'connected') {
-        broadcastJob.results.push({ number: num, ok: false, error: 'WHATSAPP_DISCONNECTED' });
-        broadcastJob.failed++;
-        continue;
-      }
-      const jid = num + '@s.whatsapp.net';
-      try {
-        await Promise.race([
-          sock.sendMessage(jid, imageContent(img, text)),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('SEND_TIMEOUT')), 45000)),
-        ]);
-        broadcastJob.sent++;
-        broadcastJob.results.push({ number: num, ok: true });
-        addChatMessage(num, 'out', { text: text || '[photo]', mediaKind: img ? 'image' : null, source: 'broadcast' });
-        addLog({ source: 'broadcast', mobile: num, message: text || '[photo]', status: 'sent' });
-      } catch (e) {
-        broadcastJob.failed++;
-        broadcastJob.results.push({ number: num, ok: false, error: String((e && e.message) || e) });
-        addLog({ source: 'broadcast', mobile: num, message: text || '[photo]', status: 'failed', error: String((e && e.message) || e) });
-      }
-      await new Promise((r) => setTimeout(r, 700)); // anti-flood delay
-    }
-    broadcastJob.done = true;
-    broadcastJob.finishedAt = nowIso();
-    console.log('[BROADCAST] finished: ' + broadcastJob.sent + ' sent, ' + broadcastJob.failed + ' failed');
-    persistStore();
-  })();
 });
+
+app.post('/broadcast/schedule', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  let message = String(body.message || '').trim();
+  const hasImage = Boolean(body.imageUrl);
+  const hasDocument = Boolean(body.documentUrl);
+  if (!message && !hasImage && !hasDocument && !body.templateId && !body.template_id) return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
+  if (hasImage && hasDocument) return res.status(400).json({ success: false, error: 'MULTIPLE_ATTACHMENTS' });
+  const selectedTemplate = findTemplate(body.templateId || body.template_id);
+  if ((body.templateId || body.template_id) && !selectedTemplate) return res.status(404).json({ success: false, error: 'TEMPLATE_NOT_FOUND' });
+  if (selectedTemplate) message = String(body.templateBody || selectedTemplate.body || '').trim();
+  if (!message && !hasImage && !hasDocument) return res.status(400).json({ success: false, error: 'MISSING_MESSAGE' });
+  if (body.imageBase64 || body.documentBase64) {
+    return res.status(400).json({ success: false, error: 'SCHEDULE_MEDIA_UNSUPPORTED', detail: 'Scheduled broadcasts accept imageUrl/documentUrl; upload media for an immediate broadcast instead.' });
+  }
+  const runAt = new Date(body.runAt || body.time || body.datetime);
+  if (Number.isNaN(runAt.getTime())) return res.status(400).json({ success: false, error: 'INVALID_RUN_AT', detail: 'Send an ISO date/time, for example 2026-12-27T10:30:00.000Z' });
+  let selection;
+  try { selection = resolveBroadcastTargets(body); }
+  catch (e) { return res.status(400).json({ success: false, error: 'INVALID_AUDIENCE', detail: String(e.message || e) }); }
+  if (!selection.targets.length) return res.status(400).json({ success: false, error: 'NO_CUSTOMERS', hint: selection.skippedUnsub ? 'All selected customers are unsubscribed.' : 'No customers match this audience.' });
+  const schedule = {
+    id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+    message,
+    templateId: selectedTemplate ? selectedTemplate.id : null,
+    templateBody: selectedTemplate ? String(body.templateBody || selectedTemplate.body || '') : null,
+    runAt: runAt.toISOString(),
+    imageUrl: body.imageUrl || null,
+    documentUrl: body.documentUrl || null,
+    documentName: body.documentName || (body.documentUrl ? 'broadcast.pdf' : null),
+    numbers: (Array.isArray(body.numbers) ? body.numbers : typeof body.numbers === 'string' ? body.numbers.split(',') : []).map((n) => normalizeNumber(n)).filter((n) => n && /^[0-9]+$/.test(n)),
+    tags: normalizeTags(body.tags),
+    status: 'scheduled',
+    createdAt: nowIso(),
+  };
+  store.schedules.unshift(schedule);
+  if (store.schedules.length > MAX_SCHEDULES) store.schedules.length = MAX_SCHEDULES;
+  persistStore();
+  addLog({ source: 'dashboard', mobile: '', message: '[scheduled broadcast: ' + runAt.toISOString() + ' -> ' + selection.targets.length + ' customers]', status: 'scheduled', scheduleId: schedule.id });
+  res.json({ success: true, schedule, total: selection.targets.length });
+});
+
+app.get('/broadcast/schedules', requireKey, (req, res) => {
+  const schedules = store.schedules.slice().sort((a, b) => String(a.runAt || '').localeCompare(String(b.runAt || '')));
+  res.json({ success: true, count: schedules.length, now: nowIso(), schedules });
+});
+
+app.post('/broadcast/schedule/cancel', requireKey, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const id = String(body.id || body.scheduleId || '');
+  const schedule = store.schedules.find((item) => String(item.id) === id);
+  if (!schedule) return res.status(404).json({ success: false, error: 'SCHEDULE_NOT_FOUND' });
+  if (!['scheduled', 'running'].includes(schedule.status)) return res.status(409).json({ success: false, error: 'SCHEDULE_NOT_CANCELABLE', status: schedule.status });
+  schedule.status = 'cancelled';
+  schedule.cancelledAt = nowIso();
+  persistStore();
+  res.json({ success: true, schedule });
+});
+
+async function processDueSchedules() {
+  if (schedulerRunning || !sock || state !== 'connected' || (broadcastJob && !broadcastJob.done)) return;
+  schedulerRunning = true;
+  try {
+    const due = store.schedules
+      .filter((schedule) => schedule && schedule.status === 'scheduled' && !Number.isNaN(new Date(schedule.runAt).getTime()) && new Date(schedule.runAt).getTime() <= Date.now())
+      .sort((a, b) => String(a.runAt).localeCompare(String(b.runAt)));
+    for (const schedule of due) {
+      if (broadcastJob && !broadcastJob.done) break;
+      if (schedule.status !== 'scheduled') continue;
+      schedule.status = 'running';
+      schedule.lastRunAt = nowIso();
+      persistStore();
+      try {
+        const prepared = await prepareBroadcast(schedule);
+        if (schedule.status === 'cancelled') continue;
+        const started = startBroadcastJob(prepared, { scheduleId: schedule.id });
+        await started.promise;
+      } catch (e) {
+        schedule.status = 'failed';
+        schedule.error = String((e && e.message) || e).slice(0, 500);
+        schedule.finishedAt = nowIso();
+        addLog({ source: 'dashboard', mobile: '', message: '[scheduled broadcast failed: ' + schedule.error + ']', status: 'failed', scheduleId: schedule.id });
+        persistStore();
+      }
+    }
+  } catch (e) {
+    console.error('[SCHEDULER] error: ' + (e && e.message));
+  } finally {
+    schedulerRunning = false;
+  }
+}
+
+function startScheduler() {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(processDueSchedules, 15000);
+  processDueSchedules();
+  console.log('[scheduler] checking scheduled broadcasts every 15 seconds');
+}
 
 app.get('/broadcast/status', requireKey, (req, res) =>
   res.json({
@@ -1400,6 +2288,18 @@ app.all('/send', async (req, res) => {
     }
   }
   const imageUrl = params.image || params.photo || undefined;
+  const busyBill = message ? parseBusyBill(message) : null;
+  const explicitDocumentUrl = params.document || params.pdf || params.file || params.document_url || params.documenturl;
+  const documentBase64 = body.documentBase64 || params.documentbase64 || params.document_base64 || null;
+  const automaticDocumentUrl = source === 'busy' && busyBill && busyBill.fileLink ? busyBill.fileLink : null;
+  const documentUrl = explicitDocumentUrl || automaticDocumentUrl || null;
+  const documentSpec = (documentUrl || documentBase64) ? {
+    url: documentUrl || undefined,
+    base64: documentBase64 || undefined,
+    fileName: String(body.documentName || params.documentname || params.document_name || (busyBill && busyBill.invoice ? 'invoice-' + busyBill.invoice : 'bill.pdf')).slice(0, 180),
+  } : null;
+  const documentPrimary = Boolean(documentSpec && !message && !imageUrl);
+  const documentCaption = String(body.documentCaption || params.documentcaption || (busyBill && busyBill.invoice ? 'Invoice: ' + busyBill.invoice : '')).slice(0, 500);
 
   if (!mobile) {
     addLog({ source, mobile: '', message: message || '', status: 'failed', error: 'MISSING_MOBILE', raw_params: rawParams });
@@ -1431,15 +2331,34 @@ app.all('/send', async (req, res) => {
   //   3) the MA MANASHA SAREE KUTHIR thank-you template right after
   // (dashboard test messages keep their own text and get nothing extra)
   const busyText = message;
+  const requestedTemplateId = body.templateId || body.template_id || params.templateid || params.template_id;
+  const selectedTemplate = findTemplate(requestedTemplateId);
+  if (requestedTemplateId && !selectedTemplate) {
+    addLog({ source, mobile: numKey, message: '[template not found]', status: 'failed', error: 'TEMPLATE_NOT_FOUND', raw_params: rawParams });
+    return res.status(404).json({ success: false, error: 'TEMPLATE_NOT_FOUND' });
+  }
+  if (selectedTemplate && source !== 'busy') {
+    message = renderTemplate({ body: body.templateBody || params.templatebody || selectedTemplate.body }, numKey, busyText);
+  }
   let templateAfter = null;
   let payment = null;
-  if (!message && !imageUrl) message = DEFAULT_MESSAGE;
+  if (!message && !imageUrl && !documentSpec) message = renderTemplate(DEFAULT_MESSAGE, numKey, busyText);
   if (FORCE_DEFAULT_MESSAGE && source === 'busy') {
     if (busyText) {
       message = buildBillDetails(busyText); // v1.4.2: structured bill card
-      templateAfter = DEFAULT_MESSAGE;
-    } else if (imageUrl) {
-      templateAfter = DEFAULT_MESSAGE; // photo-only request: template follows the photo
+      templateAfter = renderTemplate(DEFAULT_MESSAGE, numKey, busyText);
+    } else if (imageUrl || documentSpec) {
+      templateAfter = renderTemplate(DEFAULT_MESSAGE, numKey, busyText); // photo/PDF-only request: template follows the attachment
+    }
+  }
+  if (selectedTemplate && source === 'busy') {
+    const renderedTemplate = renderTemplate({ body: body.templateBody || params.templatebody || selectedTemplate.body }, numKey, busyText);
+    if (!busyText && !imageUrl && !documentSpec) {
+      // No BUSY bill/photo/PDF: use the selected template as the only message.
+      message = renderedTemplate;
+      templateAfter = null;
+    } else {
+      templateAfter = renderedTemplate;
     }
   }
   // the payment QR follows every BUSY bill that carries text (independent
@@ -1447,11 +2366,15 @@ app.all('/send', async (req, res) => {
   if (source === 'busy' && busyText) {
     payment = await buildPaymentQr(busyText);
   }
+  const billEntry = source === 'busy' && busyText
+    ? recordBill(numKey, busyText, state === 'connected' ? 'processing' : 'queued')
+    : null;
 
   // connected -> send now
   if (state === 'connected' && sock) {
     const check = await checkWhatsAppJid(jid);
     if (check.exists === false) {
+      updateBillStatus(billEntry && billEntry.id, 'failed', 'NOT_ON_WHATSAPP');
       addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: 'NOT_ON_WHATSAPP', raw_params: rawParams });
       return res.status(404).json({
         success: false,
@@ -1467,22 +2390,44 @@ app.all('/send', async (req, res) => {
       try {
         img = await resolveImageBuffer({ url: imageUrl });
       } catch (e) {
+        updateBillStatus(billEntry && billEntry.id, 'failed', String(e.message || e));
         addLog({ source, mobile: normalizeNumber(jid), message: message || '', status: 'failed', error: String(e.message || e), raw_params: rawParams });
         return res.status(400).json({ success: false, error: 'INVALID_IMAGE', detail: String(e.message || e) });
       }
     }
 
+    let primaryDocument = null;
+    if (documentPrimary && documentSpec) {
+      try { primaryDocument = await resolveDocumentBuffer(documentSpec); }
+      catch (e) {
+        updateBillStatus(billEntry && billEntry.id, 'failed', String(e.message || e));
+        addLog({ source, mobile: normalizeNumber(jid), message: '[PDF]', status: 'failed', error: String(e.message || e), raw_params: rawParams });
+        return res.status(400).json({ success: false, error: 'INVALID_PDF', detail: String(e.message || e) });
+      }
+    }
+
     try {
-      await sock.sendMessage(target, imageContent(img, message));
+      const primaryContent = primaryDocument ? documentContent(primaryDocument, message) : imageContent(img, message);
+      const sendResult = await sendTracked(target, primaryContent, { source, message: message || (primaryDocument ? '[PDF]' : '[photo]') });
+      const deliveryId = deliveryIdFromResult(sendResult);
+      updateBillStatus(billEntry && billEntry.id, 'sent');
       console.log('[SEND] ok -> ' + target);
       const number = normalizeNumber(target);
-      addLog({ source, mobile: number, message: message || '[photo]', status: 'sent', raw_params: rawParams });
-      addChatMessage(number, 'out', { text: message || '[photo]', mediaKind: img ? 'image' : null, source });
+      const primaryFallback = primaryDocument ? '[PDF ' + primaryDocument.fileName + ']' : '[photo]';
+      addLog({ source, mobile: number, message: message || primaryFallback, status: 'sent', deliveryId, raw_params: rawParams });
+      addChatMessage(number, 'out', {
+        text: message || primaryFallback,
+        mediaKind: primaryDocument ? 'document' : img ? 'image' : null,
+        documentName: primaryDocument ? primaryDocument.fileName : null,
+        deliveryId,
+        source,
+      });
       // v1.4.0: payment QR first, then the thank-you template follow the
       // bill in the background. BUSY gets its HTTP reply immediately, so a
       // short BUSY timeout can never cause duplicate sends. Every extra
       // message is logged (source: payment / template) for the dashboard.
       const extras = [];
+      if (documentSpec && !documentPrimary) extras.push('document');
       if (payment) extras.push('payment');
       if (templateAfter) extras.push('template');
       if (extras.length) {
@@ -1494,38 +2439,48 @@ app.all('/send', async (req, res) => {
           amount: payment ? payment.amount : null,
           invoice: payment ? payment.invoice : null,
           upi: payment ? payment.uri : null,
+          deliveryId,
+          document: documentSpec ? documentSpec.fileName : null,
+          bill_id: billEntry ? billEntry.id : null,
         });
         (async () => {
           for (const kind of extras) {
             await new Promise((r) => setTimeout(r, 800));
             try {
-              if (kind === 'payment') {
-                await sock.sendMessage(target, { image: payment.buffer, caption: payment.caption, mimetype: 'image/png' });
+              if (kind === 'document') {
+                const doc = await resolveDocumentBuffer(documentSpec);
+                const docResult = await sendTracked(target, documentContent(doc, documentCaption), { source: 'document', message: '[PDF ' + doc.fileName + ']' });
+                console.log('[SEND] PDF ok -> ' + target);
+                addLog({ source: 'document', mobile: number, message: '[PDF ' + doc.fileName + ']', status: 'sent', deliveryId: deliveryIdFromResult(docResult) });
+                addChatMessage(number, 'out', { text: documentCaption || '[PDF ' + doc.fileName + ']', mediaKind: 'document', documentName: doc.fileName, deliveryId: deliveryIdFromResult(docResult), source: 'document' });
+              } else if (kind === 'payment') {
+                const paymentResult = await sendTracked(target, { image: payment.buffer, caption: payment.caption, mimetype: 'image/png' }, { source: 'payment', message: '[UPI payment QR]' });
                 console.log('[SEND] payment QR ok -> ' + target);
-                addLog({ source: 'payment', mobile: number, message: '[UPI QR ' + (payment.amount ? 'Rs. ' + payment.amount : 'open amount') + ' -> ' + PAYMENT_UPI_ID + ']', status: 'sent' });
-                addChatMessage(number, 'out', { text: payment.caption, mediaKind: 'image', source: 'payment' });
+                addLog({ source: 'payment', mobile: number, message: '[UPI QR ' + (payment.amount ? 'Rs. ' + payment.amount : 'open amount') + ' -> ' + PAYMENT_UPI_ID + ']', status: 'sent', deliveryId: deliveryIdFromResult(paymentResult) });
+                addChatMessage(number, 'out', { text: payment.caption, mediaKind: 'image', deliveryId: deliveryIdFromResult(paymentResult), source: 'payment' });
               } else {
-                await sock.sendMessage(target, { text: templateAfter });
+                const templateResult = await sendTracked(target, { text: templateAfter }, { source: 'template', message: templateAfter });
                 console.log('[SEND] template ok -> ' + target);
-                addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'sent' });
-                addChatMessage(number, 'out', { text: templateAfter, source: 'template' });
+                addLog({ source: 'template', mobile: number, message: '[MA MANASHA default template]', status: 'sent', deliveryId: deliveryIdFromResult(templateResult) });
+                addChatMessage(number, 'out', { text: templateAfter, deliveryId: deliveryIdFromResult(templateResult), source: 'template' });
               }
             } catch (e2) {
               console.error('[SEND] ' + kind + ' failed -> ' + target + ': ' + (e2 && e2.message));
-              addLog({ source: kind, mobile: number, message: kind === 'payment' ? '[UPI payment QR]' : '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
+              addLog({ source: kind, mobile: number, message: kind === 'payment' ? '[UPI payment QR]' : kind === 'document' ? '[PDF bill]' : '[MA MANASHA default template]', status: 'failed', error: String((e2 && e2.message) || e2) });
             }
           }
         })().catch((e3) => console.error('[SEND] extras error: ' + (e3 && e3.message)));
         return;
       }
-      const reply = { success: true, to: target, queued: false };
-      if (source === 'busy' && !busyText && !imageUrl) {
+      const reply = { success: true, to: target, queued: false, deliveryId, document: documentSpec ? documentSpec.fileName : null, bill_id: billEntry ? billEntry.id : null };
+      if (source === 'busy' && !busyText && !imageUrl && !documentSpec && !selectedTemplate) {
         reply.warning = 'NO_MESSAGE_TEXT_FROM_BUSY';
         reply.note = 'Only the thank-you template was sent: the request carried no message text. In BUSY SMS Configuration add the message parameter to the gateway URL (e.g. &message=MSG using the placeholder names BUSY shows) and make sure the SMS body template is not empty.';
       }
       return res.json(reply);
     } catch (e) {
       console.error('[SEND] error -> ' + jid + ': ' + (e && e.message));
+      updateBillStatus(billEntry && billEntry.id, 'failed', String((e && e.message) || e));
       addLog({ source, mobile: normalizeNumber(jid), message: message || '[photo]', status: 'failed', error: String((e && e.message) || e), raw_params: rawParams });
       return res.status(500).json({ success: false, error: 'SEND_FAILED', detail: String((e && e.message) || e) });
     }
@@ -1536,12 +2491,20 @@ app.all('/send', async (req, res) => {
     addLog({ source, mobile: numKey, message: message || '[default]', status: 'skipped', error: 'UNSUBSCRIBED', raw_params: rawParams });
     return res.json({ success: false, skipped: true, error: 'UNSUBSCRIBED', note: 'Customer replied STOP. Message not queued.' });
   }
-  if (queue.length >= 200) queue.shift();
+  if (queue.length >= 200) {
+    const overflow = queue.shift();
+    updateBillStatus(overflow && overflow.billId, 'failed', 'QUEUE_OVERFLOW');
+  }
   queue.push({
     mobile,
-    message: message || DEFAULT_MESSAGE,
+    message: message || ((imageUrl || documentSpec) ? '' : renderTemplate(DEFAULT_MESSAGE, numKey, busyText)),
     image: imageUrl || null,
-    payment: payment ? { buffer: payment.buffer, caption: payment.caption, amount: payment.amount } : null,
+    document: documentSpec,
+    documentPrimary,
+    documentCaption,
+    source,
+    billId: billEntry ? billEntry.id : null,
+    payment: payment ? { buffer: payment.buffer, caption: payment.caption, amount: payment.amount, invoice: payment.invoice, name: payment.name, docType: payment.docType } : null,
     extra: templateAfter,
   });
   addLog({ source, mobile: normalizeNumber(jid), message: message || '[default]', status: 'queued', raw_params: rawParams });
@@ -1552,9 +2515,11 @@ app.all('/send', async (req, res) => {
     to: jid,
     template_queued: Boolean(templateAfter),
     payment_queued: Boolean(payment),
+    document_queued: Boolean(documentSpec),
+    bill_id: billEntry ? billEntry.id : null,
     note: 'WhatsApp is not connected yet. The message will be delivered automatically after QR login.',
   };
-  if (source === 'busy' && !busyText && !imageUrl) {
+  if (source === 'busy' && !busyText && !imageUrl && !documentSpec && !selectedTemplate) {
     reply202.warning = 'NO_MESSAGE_TEXT_FROM_BUSY';
     reply202.note += ' NOTE: the request carried no message text, so only the thank-you template was queued. Add the message parameter (e.g. &message=MSG) to the BUSY gateway URL.';
   }
@@ -1565,6 +2530,7 @@ app.listen(PORT, () => {
   console.log('WhatsApp BUSY bridge v' + VERSION + ' listening on port ' + PORT);
   console.log('Country code used for 10-digit numbers: +' + COUNTRY_CODE);
   startSock();
+  startScheduler();
 });
 
 // ---------------- keep-alive (avoid Render free-tier sleep) ----------------

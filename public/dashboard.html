@@ -52,6 +52,11 @@
   .p-queued { background:#3a2c10; color:#f5c33b; }
   .p-failed { background:#3a1414; color:#f15c6d; }
   .p-blocked { background:#3a1414; color:#f5c33b; }
+  .p-delivered { background:#12253a; color:#53bdeb; }
+  .p-read { background:#0f2e1d; color:#25d366; }
+  .p-pending, .p-processing, .p-scheduled, .p-running { background:#3a2c10; color:#f5c33b; }
+  .p-completed { background:#0f2e1d; color:#25d366; }
+  .p-cancelled { background:var(--hover); color:var(--muted); }
   /* chats */
   .chatwrap { display:grid; grid-template-columns:280px 1fr; gap:12px; min-height:420px; }
   .chatlist { background:var(--list-bg); border:1px solid var(--input-border); border-radius:10px; overflow-y:auto; max-height:480px; }
@@ -97,6 +102,18 @@
   .custrow .clast2 { font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px; }
   .custrow button { margin:0; padding:6px 10px; font-size:12px; }
   #custlist { border:1px solid var(--input-border); border-radius:10px; overflow-y:auto; max-height:520px; background:var(--list-bg); }
+  .tagchip { display:inline-block; padding:2px 8px; margin:2px 3px 2px 0; border-radius:999px; background:var(--hover); color:var(--muted); font-size:11px; }
+  .pdf-link { display:inline-block; margin:4px 0; color:#53bdeb; font-size:12.5px; }
+  .history-panel { margin-top:14px; padding:12px; border:1px solid var(--input-border); border-radius:10px; background:var(--list-bg); }
+  .history-bill { padding:8px 0; border-bottom:1px solid var(--sep); font-size:12.5px; }
+  .schedule-row { padding:10px; margin-top:8px; border:1px solid var(--input-border); border-radius:9px; background:var(--list-bg); }
+  .schedule-row .smeta { font-size:12px; color:var(--muted); margin-top:4px; }
+  .report-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; margin-top:10px; }
+  .report-grid .stat { margin:0; }
+  .chartrow { display:grid; grid-template-columns:76px 1fr 52px; gap:8px; align-items:center; margin:6px 0; font-size:11.5px; color:var(--muted); }
+  .charttrack { height:10px; border-radius:999px; background:var(--hover); overflow:hidden; }
+  .chartfill { height:100%; background:linear-gradient(90deg,#00a884,#25d366); border-radius:999px; }
+  .delivery-status { white-space:nowrap; }
   @media (max-width:640px) {
     .chatwrap { grid-template-columns:1fr; }
     .chatlist { max-height:200px; }
@@ -160,7 +177,9 @@
     <div class="tab" id="tab-logs" onclick="showTab('logs')">&#128203; BUSY Logs</div>
     <div class="tab" id="tab-chats" onclick="showTab('chats')">&#128172; Replies <span class="nbadge" id="unbadge">0</span></div>
     <div class="tab" id="tab-customers" onclick="showTab('customers')">&#128101; Customers</div>
+    <div class="tab" id="tab-templates" onclick="showTab('templates')">&#128221; Templates</div>
     <div class="tab" id="tab-broadcast" onclick="showTab('broadcast')">&#128226; Broadcast</div>
+    <div class="tab" id="tab-reports" onclick="showTab('reports')">&#128202; Reports</div>
   </div>
 
   <!-- ================= STATUS TAB ================= -->
@@ -178,7 +197,7 @@
       <code id="busyurl"></code>
       <div class="row"><button class="sec" onclick="copyUrl()">Copy URL</button></div>
       <p class="muted">BUSY nijeei <b>MOB</b> er jaygay customer number ar <b>MSG</b> er jaygay message boshabe. API_KEY set korle sheshe <b>&amp;key=YOUR_API_KEY</b> jog korun.</p>
-      <p class="muted">Prithok photo pathate chaile: <b>&amp;image=PHOTO_URL</b> jog korte paren.</p>
+      <p class="muted">Prithok photo pathate chaile: <b>&amp;image=PHOTO_URL</b>; PDF document pathate <b>&amp;document=PDF_URL</b> jog korte paren. BUSY bill text-e files.busy.in link thakle PDF auto-send hobe.</p>
     </div>
 
     <div class="card">
@@ -243,6 +262,13 @@
       </div>
       <input id="cusearch" placeholder="&#128269; Search: number / naam / message&hellip;" oninput="custSearch=this.value.trim().toLowerCase(); renderCustomers();">
       <div id="custlist"><div class="empty">Loading&hellip;</div></div>
+      <div id="historyPanel" class="history-panel hidden">
+        <div class="row" style="justify-content:space-between;">
+          <h2 id="historyTitle">Customer history</h2>
+          <button class="sec" onclick="closeCustomerHistory()">Close</button>
+        </div>
+        <div id="historyContent"></div>
+      </div>
       <div style="margin-top:14px; border-top:1px solid var(--input-border); padding-top:12px;">
         <h2>&#128190; Backup &amp; Restore (file diye)</h2>
         <p class="muted">Backup file-er vitore thake: sob customer + puro chat history + STOP list. <b>Render redeploy / restart-er age backup namiye rakhun</b> &ndash; tarpor ei file upload korlei sob kichhu ferot asbe. Restore korle list <b>merge</b> hoy (acherom customer kaoke delete kore na, message dupli hoy na).</p>
@@ -255,22 +281,71 @@
     </div>
   </div>
 
+  <!-- ================= TEMPLATES TAB ================= -->
+  <div id="pane-templates" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>&#128221; Editable Message Templates</h2>
+        <button onclick="newTemplate()">+ New template</button>
+      </div>
+      <p class="muted">Template use reply, immediate broadcast, scheduled broadcast এবং BUSY custom template হিসেবে করা যায়। Variables: <b>{{customer_name}}</b>, <b>{{number}}</b>, <b>{{invoice}}</b>, <b>{{amount}}</b>, <b>{{date}}</b>, <b>{{doc_type}}</b>, <b>{{file_link}}</b>, <b>{{message}}</b>, <b>{{shop}}</b>. Broadcast/scheduled message-e প্রতিটি customer-এর own bill/data replace হবে। <b>Thank you / community</b> template edit করলে normal BUSY thank-you flow-ও update হবে.</p>
+      <div id="templatelist"><div class="empty">Loading templates&hellip;</div></div>
+    </div>
+    <div class="card" id="templateEditor">
+      <h2 id="templateEditorTitle">New template</h2>
+      <input type="hidden" id="templateId">
+      <input id="templateName" placeholder="Template name (e.g. VIP offer)">
+      <textarea id="templateBody" placeholder="Hello {{customer_name}}, your invoice {{invoice}} for Rs. {{amount}}..." style="min-height:150px;"></textarea>
+      <div class="row">
+        <button onclick="saveTemplate()">Save template</button>
+        <button class="sec" onclick="newTemplate()">Clear</button>
+      </div>
+      <div class="muted" id="templateresult"></div>
+    </div>
+  </div>
+
   <!-- ================= BROADCAST TAB ================= -->
   <div id="pane-broadcast" class="hidden">
     <div class="card">
       <h2>Broadcast &ndash; All Customers</h2>
       <p class="muted">Jehetu customer der list BUSY bill pathano + reply asha theke toiri hoy, ei list ekhane dekha jabe: <b id="bcount">0</b> customers (receivable: <b id="reachcount">0</b>). STOP kora customer auto-skip hobe.</p>
       <textarea id="bmsg" placeholder="Message (khaali rakle shudhu photo jabe)&#10;Photo + message duto pathate parben."></textarea>
+      <select id="btemplate" onchange="applyBroadcastTemplate(this.value)"><option value="">Choose a saved template (optional)</option></select>
       <input id="bimgurl" placeholder="Photo URL (optional - e.g. https://.../saree.jpg)">
+      <input id="bpdfurl" placeholder="PDF URL (optional - bill/document)">
       <div class="row">
-        <label class="attachlbl">&#128247; Choose photo from device<input type="file" id="bimgfile" accept="image/*"></label>
+        <label class="attachlbl">&#128247; Photo<input type="file" id="bimgfile" accept="image/*"></label>
+        <label class="attachlbl">&#128196; PDF<input type="file" id="bpdffile" accept=".pdf,application/pdf"></label>
         <button class="sec" onclick="clearBimg()">Remove photo</button>
+        <button class="sec" onclick="clearBpdf()">Remove PDF</button>
       </div>
       <img class="prev" id="bimgprev" alt="preview">
+      <div class="muted" id="bpdfprev"></div>
       <button id="bsend" onclick="doBroadcast()">Send to All Customers</button>
       <div class="bar" id="bbar" style="display:none;"><div id="bbarfill"></div></div>
       <div class="muted" id="bprog"></div>
       <div id="bresult"></div>
+    </div>
+
+    <div class="card">
+      <h2>&#128337; Scheduled Broadcast</h2>
+      <p class="muted">Message + date/time দিন। Scheduler প্রতি 15 sec checks করে; WhatsApp connected না থাকলে due job waits করবে। Audience: সব customer, specific numbers (comma separated), অথবা tags (all selected tags must match). STOP customers সবসময় skip হবে। Scheduled media শুধু public image/PDF URL support করে।</p>
+      <textarea id="ssmsg" placeholder="Scheduled message"></textarea>
+      <select id="stemplate" onchange="applyScheduleTemplate(this.value)"><option value="">Choose a saved template (optional)</option></select>
+      <input id="sstime" type="datetime-local" aria-label="Schedule date and time">
+      <div class="row">
+        <input id="sstags" placeholder="Tags (optional, e.g. VIP, regular)">
+        <input id="ssnumbers" placeholder="Numbers (optional, comma separated)">
+      </div>
+      <input id="ssimgurl" placeholder="Photo URL (optional)">
+      <input id="sspdfurl" placeholder="PDF URL (optional)">
+      <button id="sschedulebtn" onclick="scheduleBroadcast()">Schedule broadcast</button>
+      <div class="muted" id="ssresult"></div>
+      <div class="row" style="justify-content:space-between; margin-top:12px;">
+        <h2>Schedule list</h2>
+        <button class="sec" onclick="refreshSchedules()">Refresh</button>
+      </div>
+      <div id="schedulelist"><div class="empty">Loading&hellip;</div></div>
     </div>
 
     <div class="card">
@@ -294,6 +369,74 @@
     </div>
   </div>
 
+  <!-- ================= REPORTS TAB ================= -->
+  <div id="pane-reports" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>&#128202; Dashboard Analytics</h2>
+        <div class="row">
+          <select id="analyticdays" onchange="refreshReports()" style="width:auto;margin:0;">
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+          </select>
+          <button class="sec" onclick="refreshReports()">Refresh</button>
+        </div>
+      </div>
+      <p class="muted">Sent/delivered/read comes from WhatsApp receipts when available. Bill value is the value of generated bills, not confirmed payments.</p>
+      <div class="report-grid">
+        <div class="stat"><b id="ancustomers">0</b>Customers</div>
+        <div class="stat"><b id="ansent">0</b>Messages sent</div>
+        <div class="stat"><b id="andelivered">0</b>Delivered</div>
+        <div class="stat"><b id="anread">0</b>Read</div>
+        <div class="stat"><b id="anbills">0</b>Bills</div>
+        <div class="stat"><b id="anvalue">0</b>Bill value (Rs.)</div>
+        <div class="stat"><b id="anreplies">0</b>Replies</div>
+        <div class="stat"><b id="anfailed">0</b>Failed</div>
+      </div>
+      <h2 style="margin-top:16px;">Daily activity</h2>
+      <div id="analyticschart"></div>
+      <div style="overflow-x:auto; margin-top:12px;">
+        <table>
+          <thead><tr><th>Date</th><th>Sent</th><th>Delivered</th><th>Read</th><th>Failed</th><th>Bills</th><th>Replies</th></tr></thead>
+          <tbody id="analyticsbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2>&#10003;&#10003; WhatsApp Delivery Report</h2>
+        <button class="sec" onclick="refreshReports()">Refresh</button>
+      </div>
+      <p class="muted">Baileys receipt events update these records: sent, delivered and read. Older sends without a WhatsApp message id remain visible in BUSY Logs.</p>
+      <div class="stats">
+        <div class="stat"><b id="deltotal">0</b>Tracked</div>
+        <div class="stat"><b id="delsent">0</b>Sent</div>
+        <div class="stat"><b id="deldelivered">0</b>Delivered</div>
+        <div class="stat"><b id="delread">0</b>Read</div>
+        <div class="stat"><b id="delfailed">0</b>Failed</div>
+      </div>
+      <div class="row">
+        <input id="deliverysearch" placeholder="Search number / message / source" oninput="refreshReports()">
+        <select id="deliverystatus" onchange="refreshReports()" style="width:auto;">
+          <option value="">All statuses</option>
+          <option value="sent">Sent</option>
+          <option value="delivered">Delivered</option>
+          <option value="read">Read</option>
+          <option value="failed">Failed</option>
+          <option value="pending">Pending</option>
+        </select>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Time</th><th>Number</th><th>Source</th><th>Message</th><th>Status</th></tr></thead>
+          <tbody id="deliverybody"><tr><td colspan="5" class="empty">Loading&hellip;</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
 <script>
 var labels = {
   starting: 'Starting\u2026',
@@ -306,6 +449,10 @@ var activeTab = 'status';
 var selectedChat = null;   // contact key (number or lid:xxx)
 var chatData = null;       // last /chats payload
 var bimg64 = null;         // broadcast photo base64
+var bpdf64 = null;         // broadcast PDF base64
+var bpdfname = '';
+var templateData = [];
+var replyTemplateId = '';
 var keyRequired = false;
 var custSearch = '';
 
@@ -343,14 +490,16 @@ function saveKey() { localStorage.setItem('wa_key', document.getElementById('api
 
 function showTab(t) {
   activeTab = t;
-  ['status','logs','chats','customers','broadcast'].forEach(function (x) {
+  ['status','logs','chats','customers','templates','broadcast','reports'].forEach(function (x) {
     document.getElementById('tab-' + x).classList.toggle('active', x === t);
     document.getElementById('pane-' + x).classList.toggle('hidden', x !== t);
   });
   if (t === 'logs') refreshLogs();
-  if (t === 'chats') refreshChats(true);
+  if (t === 'chats') { refreshTemplates(); refreshChats(true); }
   if (t === 'customers') refreshCustomers();
-  if (t === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); }
+  if (t === 'templates') refreshTemplates();
+  if (t === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); refreshSchedules(); refreshTemplates(); }
+  if (t === 'reports') refreshReports();
 }
 
 function fmtTime(iso) {
@@ -440,6 +589,116 @@ async function refreshLogs() {
   }
 }
 
+/* ---------- editable message templates (v1.8.0) ---------- */
+function templateOptions(selected, placeholder) {
+  var html = '<option value="">' + esc(placeholder || 'Choose a saved template (optional)') + '</option>';
+  templateData.forEach(function (t) {
+    html += '<option value="' + esc(t.id) + '"' + (String(t.id) === String(selected || '') ? ' selected' : '') + '>' + esc(t.name) + '</option>';
+  });
+  return html;
+}
+
+async function refreshTemplates() {
+  try {
+    var r = await fetch('/templates', { headers: withKey() });
+    var d = await r.json();
+    templateData = d.templates || [];
+    renderTemplateList();
+    ['btemplate', 'stemplate'].forEach(function (id) {
+      var select = document.getElementById(id);
+      if (!select) return;
+      var value = select.value;
+      select.innerHTML = templateOptions(value, id === 'btemplate' ? 'Choose a saved template (optional)' : 'Template for schedule (optional)');
+      select.value = value;
+    });
+    var replySelect = document.getElementById('replytemplate');
+    if (replySelect) {
+      var replyValue = replySelect.value || replyTemplateId;
+      replySelect.innerHTML = templateOptions(replyValue, 'Template (optional)');
+      replySelect.value = replyValue;
+    }
+  } catch (e) {}
+}
+
+function renderTemplateList() {
+  var box = document.getElementById('templatelist');
+  if (!box) return;
+  if (!templateData.length) {
+    box.innerHTML = '<div class="empty">No templates yet. Click + New template.</div>';
+    return;
+  }
+  box.innerHTML = templateData.map(function (t) {
+    return '<div class="schedule-row"><div class="row" style="justify-content:space-between;"><b>' + esc(t.name) + '</b><span class="muted">' + esc((t.body || '').length) + ' chars</span></div>'
+      + '<div class="muted" style="margin-top:5px;">' + esc(trunc(t.body, 180)) + '</div>'
+      + '<div class="row"><button class="sec" onclick="editTemplate(\'' + esc(t.id) + '\')">Edit</button><button class="danger" onclick="removeTemplate(\'' + esc(t.id) + '\')">Delete</button></div></div>';
+  }).join('');
+}
+
+function newTemplate() {
+  document.getElementById('templateId').value = '';
+  document.getElementById('templateName').value = '';
+  document.getElementById('templateBody').value = '';
+  document.getElementById('templateEditorTitle').textContent = 'New template';
+  document.getElementById('templateresult').textContent = '';
+}
+
+function editTemplate(id) {
+  var t = templateData.find(function (item) { return String(item.id) === String(id); });
+  if (!t) return;
+  document.getElementById('templateId').value = t.id;
+  document.getElementById('templateName').value = t.name || '';
+  document.getElementById('templateBody').value = t.body || '';
+  document.getElementById('templateEditorTitle').textContent = 'Edit: ' + t.name;
+  document.getElementById('templateresult').textContent = '';
+}
+
+async function saveTemplate() {
+  var out = document.getElementById('templateresult');
+  var body = {
+    id: document.getElementById('templateId').value,
+    name: document.getElementById('templateName').value.trim(),
+    body: document.getElementById('templateBody').value.trim(),
+  };
+  if (!body.name || !body.body) { out.textContent = 'Name and template body din.'; return; }
+  try {
+    var r = await fetch('/templates', {
+      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()), body: JSON.stringify(body),
+    });
+    var j = await r.json();
+    if (!j.success) throw new Error(j.error + (j.detail ? ': ' + j.detail : ''));
+    out.textContent = 'Template saved ✓';
+    await refreshTemplates();
+  } catch (e) { out.textContent = 'Save failed: ' + (e.message || e); }
+}
+
+async function removeTemplate(id) {
+  if (!confirm('Ei template delete korben?')) return;
+  try {
+    var r = await fetch('/templates/delete', {
+      method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()), body: JSON.stringify({ id: id }),
+    });
+    var j = await r.json();
+    if (!j.success) throw new Error(j.error || 'FAILED');
+    if (document.getElementById('templateId').value === id) newTemplate();
+    await refreshTemplates();
+  } catch (e) { alert('Delete failed: ' + e); }
+}
+
+function applyBroadcastTemplate(id) {
+  var t = templateData.find(function (item) { return String(item.id) === String(id); });
+  if (t) document.getElementById('bmsg').value = t.body || '';
+}
+function applyScheduleTemplate(id) {
+  var t = templateData.find(function (item) { return String(item.id) === String(id); });
+  if (t) document.getElementById('ssmsg').value = t.body || '';
+}
+function applyReplyTemplate(id) {
+  replyTemplateId = id || '';
+  var t = templateData.find(function (item) { return String(item.id) === String(id); });
+  var ta = document.getElementById('replytext');
+  if (t && ta) ta.value = t.body || '';
+}
+
 /* ---------- chats ---------- */
 var lastMsgSig = '';
 
@@ -505,6 +764,7 @@ function renderChatList() {
 
 function openChat(number) {
   selectedChat = number;
+  replyTemplateId = '';
   lastMsgSig = '';                     // force re-render
   var c = findContact(number);
   if (c) c.unread = 0;                 // instant visual read
@@ -526,7 +786,17 @@ async function refreshStatusCounters() {
 function msgSig(msgs) {
   if (!msgs || !msgs.length) return '0';
   var last = msgs[msgs.length - 1];
-  return msgs.length + '|' + (last.time || '') + '|' + (last.text || '') + '|' + (last.media || '');
+  return msgs.length + '|' + (last.time || '') + '|' + (last.text || '') + '|' + (last.media || '') + '|' + (last.deliveryStatus || '') + '|' + (last.documentName || '');
+}
+
+function deliveryTicks(m) {
+  if (m.dir !== 'out' || !m.deliveryId) return '';
+  var status = m.deliveryStatus || 'sent';
+  if (status === 'read') return ' <span style="color:#53bdeb;" title="Read">&#10003;&#10003;</span>';
+  if (status === 'delivered') return ' <span title="Delivered">&#10003;&#10003;</span>';
+  if (status === 'failed') return ' <span style="color:#f15c6d;" title="Failed">!</span>';
+  if (status === 'pending') return ' <span title="Pending">&#8230;</span>';
+  return ' <span title="Sent">&#10003;</span>';
 }
 
 function renderMessages(force) {
@@ -564,19 +834,22 @@ function renderMessages(force) {
   if (!msgs.length) html += '<div class="empty">Ei chat e ekhono kotha hoy nii</div>';
   msgs.forEach(function (m) {
     var bubble = '<div class="bub b-' + esc(m.dir) + '">';
-    if (m.media) bubble += '<img src="' + esc(m.media) + '" loading="lazy">';
+    if (m.media && m.mediaKind === 'document') bubble += '<a class="pdf-link" href="' + esc(m.media) + '" target="_blank" rel="noopener">&#128196; ' + esc(m.documentName || 'PDF document') + '</a>';
+    else if (m.media) bubble += '<img src="' + esc(m.media) + '" loading="lazy">';
+    else if (m.mediaKind === 'document') bubble += '<div class="muted">[' + esc(m.documentName || 'PDF document') + ']</div>';
     else if (m.mediaKind && !m.media) bubble += '<div class="muted">[' + esc(m.mediaKind) + ' received]</div>';
     if (m.text) bubble += esc(m.text);
-    bubble += '<div class="t">' + esc(fmtTime(m.time)) + '</div></div>';
+    bubble += '<div class="t">' + esc(fmtTime(m.time)) + deliveryTicks(m) + '</div></div>';
     html += bubble;
   });
   html += '</div>'
     + '<div class="replybar">'
     + '<div class="row">'
+    + '<select id="replytemplate" onchange="replyTemplateId=this.value;applyReplyTemplate(this.value)">' + templateOptions(replyTemplateId, 'Template (optional)') + '</select>'
     + '<textarea id="replytext" placeholder="Reply likhun&hellip;" style="margin:0;min-height:44px;"></textarea>'
     + '</div>'
     + '<div class="row">'
-    + '<label class="attachlbl">&#128247; Photo<input type="file" id="replyfile" accept="image/*"></label>'
+    + '<label class="attachlbl">&#128247; Photo / PDF<input type="file" id="replyfile" accept="image/*,.pdf,application/pdf"></label>'
     + '<button onclick="sendReply()">Send</button>'
     + '</div>'
     + '<div class="muted" id="replyresult"></div>'
@@ -611,6 +884,9 @@ async function sendReply() {
   var text = ta.value.trim();
   var out = document.getElementById('replyresult');
   var body = { message: text, mobile: selectedChat };
+  var replyTemplate = document.getElementById('replytemplate');
+  var templateId = replyTemplate ? replyTemplate.value : replyTemplateId;
+  if (templateId) { body.templateId = templateId; body.templateBody = text; }
   var readFile = function (file) {
     return new Promise(function (res) {
       var rd = new FileReader();
@@ -620,14 +896,21 @@ async function sendReply() {
   };
   try {
     if (f && f.files && f.files[0]) {
-      var dataUrl = await readFile(f.files[0]);
+      var selectedFile = f.files[0];
+      var isPdf = selectedFile.type === 'application/pdf' || /\.pdf$/i.test(selectedFile.name);
+      var dataUrl = await readFile(selectedFile);
       if (dataUrl.length > 15 * 1024 * 1024 * 1.34) {
-        out.textContent = 'Photo too large (max ~10MB)';
+        out.textContent = 'Attachment too large (max ~10MB)';
         return;
       }
-      body.imageBase64 = dataUrl;
+      if (isPdf) {
+        body.documentBase64 = dataUrl;
+        body.documentName = selectedFile.name;
+      } else {
+        body.imageBase64 = dataUrl;
+      }
     }
-    if (!text && !body.imageBase64) { out.textContent = 'Message likhun or photo din'; return; }
+    if (!text && !body.imageBase64 && !body.documentBase64 && !templateId) { out.textContent = 'Message likhun or photo/PDF din'; return; }
     out.textContent = 'Pathano hocche\u2026';
     var r = await fetch('/reply', {
       method: 'POST',
@@ -640,6 +923,7 @@ async function sendReply() {
       lastMsgSig = '';               // force re-render with the new out bubble
       ta.value = '';
       f.value = '';
+      replyTemplateId = '';
       refreshChats(true);
     }
   } catch (e) {
@@ -662,7 +946,7 @@ function renderCustomers() {
   var q = custSearch || '';
   var filtered = cs.filter(function (c) {
     if (!q) return true;
-    return (c.number + ' ' + (c.name || '') + ' ' + (c.lastText || '')).toLowerCase().indexOf(q) !== -1;
+    return (c.number + ' ' + (c.name || '') + ' ' + (c.lastText || '') + ' ' + (c.tags || []).join(' ')).toLowerCase().indexOf(q) !== -1;
   });
   var stopN = cs.filter(function (c) { return c.unsubscribed; }).length;
   var unreadN = 0;
@@ -690,8 +974,12 @@ function renderCustomers() {
       + '<div class="cnum">' + esc(c.name || 'Customer') + (c.unsubscribed ? '<span class="stopchip">STOP</span>' : '')
       + (c.unread ? ' <span class="unread">' + c.unread + '</span>' : '') + '</div>'
       + '<div class="clast2">' + esc(label) + ' \u2022 ' + esc(trunc(c.lastText, 60)) + '</div>'
+      + '<div>' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</div>'
+      + '<div class="muted" style="font-size:11px;">' + (c.billCount || 0) + ' bill(s)' + (c.totalBillAmount ? ' \u2022 Rs. ' + Number(c.totalBillAmount).toFixed(2) : '') + '</div>'
       + '</div>'
       + '<button class="sec" onclick="openCustomerChat(\'' + esc(c.number) + '\')">&#128172; Chat</button>'
+      + '<button class="sec" onclick="openCustomerHistory(\'' + esc(c.number) + '\')">&#128337; History</button>'
+      + '<button class="sec" onclick="editCustomerTags(\'' + esc(c.number) + '\')">Tags</button>'
       + '<button class="sec" onclick="renameCustomer(\'' + esc(c.number) + '\')">&#9998; Edit</button>'
       + (c.unread ? '<button class="sec" onclick="markCustomerRead(\'' + esc(c.number) + '\')">&#10003; Read</button>' : '')
       + '<button class="danger" onclick="deleteCustomer(\'' + esc(c.number) + '\')">&#128465;</button>'
@@ -703,6 +991,60 @@ function renderCustomers() {
 function openCustomerChat(number) {
   showTab('chats');
   openChat(number);
+}
+
+function closeCustomerHistory() {
+  document.getElementById('historyPanel').classList.add('hidden');
+}
+
+async function openCustomerHistory(number) {
+  var panel = document.getElementById('historyPanel');
+  var content = document.getElementById('historyContent');
+  panel.classList.remove('hidden');
+  document.getElementById('historyTitle').textContent = 'History: ' + number;
+  content.innerHTML = '<div class="empty">Loading history&hellip;</div>';
+  try {
+    var r = await fetch('/customers/history?number=' + encodeURIComponent(number), { headers: withKey() });
+    var d = await r.json();
+    if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+    var c = d.contact || {};
+    var html = '<p class="muted">' + esc(c.name || 'Customer') + ' \u2022 ' + (c.tags || []).map(function (tag) { return '<span class="tagchip">' + esc(tag) + '</span>'; }).join('') + '</p>';
+    html += '<h2>Bills (' + (d.bills || []).length + ')</h2>';
+    if (!d.bills || !d.bills.length) html += '<div class="muted">No parsed BUSY bill yet.</div>';
+    (d.bills || []).forEach(function (bill) {
+      html += '<div class="history-bill"><b>' + esc(bill.invoice || bill.docType || 'Bill') + '</b> \u2022 ' + esc(bill.date || fmtTime(bill.time))
+        + (bill.amount ? ' \u2022 Rs. ' + esc(bill.amount) : '') + '<br><span class="muted">' + esc(bill.status || '') + ' \u2022 ' + esc(fmtTime(bill.time)) + '</span>'
+        + (bill.fileLink ? '<br><a class="pdf-link" href="' + esc(/^https?:\/\//i.test(bill.fileLink) ? bill.fileLink : 'https://' + bill.fileLink) + '" target="_blank" rel="noopener">Open bill PDF</a>' : '') + '</div>';
+    });
+    html += '<h2 style="margin-top:14px;">Chat messages (' + (d.messages || []).length + ')</h2>';
+    if (!d.messages || !d.messages.length) html += '<div class="muted">No chat messages saved.</div>';
+    (d.messages || []).forEach(function (m) {
+      html += '<div class="history-bill"><b>' + (m.dir === 'in' ? 'Incoming' : 'Outgoing') + '</b> \u2022 ' + esc(fmtTime(m.time)) + '<br>' + esc(m.text || (m.mediaKind ? '[' + m.mediaKind + ']' : ''))
+        + (m.media && m.mediaKind === 'document' ? '<br><a class="pdf-link" href="' + esc(m.media) + '" target="_blank" rel="noopener">Open PDF</a>' : '') + '</div>';
+    });
+    content.innerHTML = html;
+  } catch (e) {
+    content.innerHTML = '<div class="empty">History load failed: ' + esc(e.message || e) + '</div>';
+  }
+}
+
+async function editCustomerTags(number) {
+  var c = findContact(number);
+  var current = c && c.tags ? c.tags.join(', ') : '';
+  var value = prompt('Tags din (comma separated; empty rakle tags muche jabe):', current);
+  if (value === null) return;
+  try {
+    var r = await fetch('/customers/tags', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify({ number: number, tags: value }),
+    });
+    var j = await r.json();
+    if (!j.success) throw new Error(j.error || 'FAILED');
+    if (c) c.tags = j.tags;
+    renderCustomers();
+    renderChatList();
+  } catch (e) { alert('Tags save failed: ' + e); }
 }
 
 async function renameCustomer(number) {
@@ -819,7 +1161,10 @@ async function restoreBackup(file, outId) {
     if (j.success) {
       out.innerHTML = '&#9989; Restore shesh! Notun customer: <b>' + j.contactsAdded + '</b>, update: <b>' + j.contactsUpdated
         + '</b>, chat bhorti: <b>' + (j.chatsRestored + j.chatsMerged) + '</b>, message: <b>' + j.messagesAdded
-        + '</b>, STOP: <b>' + j.unsubscribedAdded + '</b>. Mot customer ekhon: <b>' + j.totalCustomers + '</b>';
+        + '</b>, STOP: <b>' + j.unsubscribedAdded + '</b>'
+        + (j.billsAdded != null ? ', bills: <b>' + j.billsAdded + '</b>' : '')
+        + (j.templatesAdded != null ? ', templates: <b>' + (j.templatesAdded + (j.templatesUpdated || 0)) + '</b>' : '')
+        + '. Mot customer ekhon: <b>' + j.totalCustomers + '</b>';
       refreshCustomers();
       refreshStatusCounters();
     } else {
@@ -902,11 +1247,27 @@ document.addEventListener('change', function (ev) {
     };
     rd.readAsDataURL(ev.target.files[0]);
   }
+  if (ev.target && ev.target.id === 'bpdffile' && ev.target.files && ev.target.files[0]) {
+    var pdfFile = ev.target.files[0];
+    var pdfReader = new FileReader();
+    pdfReader.onload = function () {
+      bpdf64 = pdfReader.result;
+      bpdfname = pdfFile.name;
+      document.getElementById('bpdfprev').textContent = 'PDF selected: ' + bpdfname;
+    };
+    pdfReader.readAsDataURL(pdfFile);
+  }
 });
 function clearBimg() {
   bimg64 = null;
   document.getElementById('bimgfile').value = '';
   document.getElementById('bimgprev').style.display = 'none';
+}
+function clearBpdf() {
+  bpdf64 = null;
+  bpdfname = '';
+  document.getElementById('bpdffile').value = '';
+  document.getElementById('bpdfprev').textContent = '';
 }
 
 async function pollBroadcastStatus() {
@@ -953,14 +1314,19 @@ async function pollBroadcastStatus() {
 async function doBroadcast() {
   var msg = document.getElementById('bmsg').value.trim();
   var url = document.getElementById('bimgurl').value.trim();
+  var pdfUrl = document.getElementById('bpdfurl').value.trim();
+  var templateId = document.getElementById('btemplate').value;
   var out = document.getElementById('bresult');
-  if (!msg && !url && !bimg64) {
-    out.innerHTML = '<p class="muted" style="color:#f5c33b;">Message likhun or photo din.</p>';
+  if (!msg && !url && !bimg64 && !pdfUrl && !bpdf64 && !templateId) {
+    out.innerHTML = '<p class="muted" style="color:#f5c33b;">Message likhun or photo/PDF din.</p>';
     return;
   }
   var body = { message: msg };
+  if (templateId) { body.templateId = templateId; body.templateBody = msg; }
   if (url) body.imageUrl = url;
   if (bimg64) body.imageBase64 = bimg64;
+  if (pdfUrl) body.documentUrl = pdfUrl;
+  if (bpdf64) { body.documentBase64 = bpdf64; body.documentName = bpdfname; }
   try {
     var r = await fetch('/broadcast', {
       method: 'POST',
@@ -977,6 +1343,89 @@ async function doBroadcast() {
   } catch (e) {
     out.innerHTML = '<p class="muted" style="color:#f15c6d;">Request failed: ' + esc(e) + '</p>';
   }
+}
+
+/* ---------- scheduled broadcasts (v1.8.0) ---------- */
+async function refreshSchedules() {
+  try {
+    var r = await fetch('/broadcast/schedules', { headers: withKey() });
+    var d = await r.json();
+    var box = document.getElementById('schedulelist');
+    var list = d.schedules || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">No scheduled broadcasts yet.</div>';
+      return;
+    }
+    var html = '';
+    list.forEach(function (s) {
+      var audience = s.numbers && s.numbers.length ? s.numbers.join(', ') : (s.tags && s.tags.length ? 'Tags: ' + s.tags.join(', ') : 'All customers');
+      html += '<div class="schedule-row">'
+        + '<div class="row" style="justify-content:space-between;"><b>' + esc(fmtTime(s.runAt)) + '</b><span class="pill p-' + esc(s.status || 'scheduled') + '">' + esc(s.status || 'scheduled') + '</span></div>'
+        + '<div style="margin-top:5px;">' + esc(trunc(s.message || (s.documentUrl ? 'PDF broadcast' : 'Photo broadcast'), 140)) + '</div>'
+        + '<div class="smeta">' + esc(audience) + (s.sent != null ? ' \u2022 Sent ' + s.sent + ', Failed ' + (s.failed || 0) : '') + (s.error ? ' \u2022 ' + esc(s.error) : '') + '</div>'
+        + (s.status === 'scheduled' || s.status === 'running' ? '<button class="sec" onclick="cancelSchedule(\'' + esc(s.id) + '\')">Cancel</button>' : '')
+        + '</div>';
+    });
+    box.innerHTML = html;
+  } catch (e) {}
+}
+
+async function scheduleBroadcast() {
+  var out = document.getElementById('ssresult');
+  var message = document.getElementById('ssmsg').value.trim();
+  var timeValue = document.getElementById('sstime').value;
+  var imageUrl = document.getElementById('ssimgurl').value.trim();
+  var documentUrl = document.getElementById('sspdfurl').value.trim();
+  var templateId = document.getElementById('stemplate').value;
+  if (!message && !imageUrl && !documentUrl && !templateId) {
+    out.textContent = 'Message or a media URL din.';
+    return;
+  }
+  if (!timeValue) {
+    out.textContent = 'Schedule date/time din.';
+    return;
+  }
+  var runAt = new Date(timeValue);
+  if (Number.isNaN(runAt.getTime())) {
+    out.textContent = 'Invalid date/time.';
+    return;
+  }
+  var body = {
+    message: message,
+    runAt: runAt.toISOString(),
+    tags: document.getElementById('sstags').value.trim(),
+    numbers: document.getElementById('ssnumbers').value.trim(),
+  };
+  if (templateId) { body.templateId = templateId; body.templateBody = message; }
+  if (imageUrl) body.imageUrl = imageUrl;
+  if (documentUrl) body.documentUrl = documentUrl;
+  try {
+    var r = await fetch('/broadcast/schedule', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify(body),
+    });
+    var j = await r.json();
+    if (!j.success) throw new Error(j.error + (j.detail ? ': ' + j.detail : '') + (j.hint ? ' - ' + j.hint : ''));
+    out.textContent = 'Scheduled for ' + fmtTime(j.schedule.runAt) + ' (' + j.total + ' customer(s)).';
+    document.getElementById('ssmsg').value = '';
+    refreshSchedules();
+  } catch (e) {
+    out.textContent = 'Schedule failed: ' + (e.message || e);
+  }
+}
+
+async function cancelSchedule(id) {
+  try {
+    var r = await fetch('/broadcast/schedule/cancel', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, withKey()),
+      body: JSON.stringify({ id: id }),
+    });
+    var j = await r.json();
+    if (!j.success) throw new Error(j.error || 'FAILED');
+    refreshSchedules();
+  } catch (e) { alert('Cancel failed: ' + e); }
 }
 
 /* ---------- STOP unsubscribe list ---------- */
@@ -1015,14 +1464,70 @@ async function doResub(number) {
   } catch (e) {}
 }
 
+/* ---------- analytics + delivery report (v1.8.0) ---------- */
+async function refreshReports() {
+  var days = document.getElementById('analyticdays').value || '7';
+  var query = document.getElementById('deliverysearch').value.trim();
+  var status = document.getElementById('deliverystatus').value;
+  try {
+    var requests = await Promise.all([
+      fetch('/analytics?days=' + encodeURIComponent(days), { headers: withKey() }),
+      fetch('/deliveries?limit=100&days=' + encodeURIComponent(days) + (query ? '&q=' + encodeURIComponent(query) : '') + (status ? '&status=' + encodeURIComponent(status) : ''), { headers: withKey() }),
+    ]);
+    var analytics = await requests[0].json();
+    var report = await requests[1].json();
+    if (!requests[0].ok || !requests[1].ok) throw new Error('Report request failed');
+    var s = analytics.summary || {};
+    document.getElementById('ancustomers').textContent = s.customers || 0;
+    document.getElementById('ansent').textContent = s.messagesSent || 0;
+    document.getElementById('andelivered').textContent = s.delivered || 0;
+    document.getElementById('anread').textContent = s.read || 0;
+    document.getElementById('anbills').textContent = s.bills || 0;
+    document.getElementById('anvalue').textContent = Number(s.billValue || 0).toFixed(2);
+    document.getElementById('anreplies').textContent = s.replies || 0;
+    document.getElementById('anfailed').textContent = s.failed || 0;
+    var daily = analytics.daily || [];
+    var max = Math.max.apply(null, daily.map(function (d) { return (d.sent || 0) + (d.delivered || 0) + (d.read || 0) + (d.failed || 0) + (d.bills || 0) + (d.replies || 0); }).concat([1]));
+    document.getElementById('analyticschart').innerHTML = daily.map(function (d) {
+      var total = (d.sent || 0) + (d.delivered || 0) + (d.read || 0) + (d.failed || 0) + (d.bills || 0) + (d.replies || 0);
+      return '<div class="chartrow"><span>' + esc(d.date.slice(5)) + '</span><div class="charttrack"><div class="chartfill" style="width:' + Math.max(total ? 3 : 0, Math.round(total / max * 100)) + '%;"></div></div><b>' + total + '</b></div>';
+    }).join('');
+    document.getElementById('analyticsbody').innerHTML = daily.slice().reverse().map(function (d) {
+      return '<tr><td>' + esc(d.date) + '</td><td>' + d.sent + '</td><td>' + d.delivered + '</td><td>' + d.read + '</td><td>' + d.failed + '</td><td>' + d.bills + '</td><td>' + d.replies + '</td></tr>';
+    }).join('');
+    var ds = report.summary || {};
+    document.getElementById('deltotal').textContent = ds.total || 0;
+    document.getElementById('delsent').textContent = ds.sent || 0;
+    document.getElementById('deldelivered').textContent = ds.delivered || 0;
+    document.getElementById('delread').textContent = ds.read || 0;
+    document.getElementById('delfailed').textContent = ds.failed || 0;
+    var deliveries = report.deliveries || [];
+    document.getElementById('deliverybody').innerHTML = deliveries.length ? deliveries.map(function (d) {
+      return '<tr><td style="white-space:nowrap;">' + esc(fmtTime(d.updatedAt || d.sentAt)) + '</td><td>' + esc(d.number || '') + '</td><td>' + esc(d.source || '') + '</td><td>' + esc(trunc(d.message || '', 100)) + (d.error ? '<br><span style="color:#f15c6d;font-size:11px;">' + esc(d.error) + '</span>' : '') + '</td><td class="delivery-status"><span class="pill p-' + esc(d.status || 'pending') + '">' + esc(d.status || 'pending') + '</span></td></tr>';
+    }).join('') : '<tr><td colspan="5" class="empty">No delivery records match this filter.</td></tr>';
+  } catch (e) {
+    document.getElementById('deliverybody').innerHTML = '<tr><td colspan="5" class="empty">Report load failed: ' + esc(e.message || e) + '</td></tr>';
+  }
+}
+
 /* ---------- master poll ---------- */
 setInterval(function () {
   refresh();
   if (activeTab === 'logs') refreshLogs();
   if (activeTab === 'chats') refreshChats(false);
   if (activeTab === 'customers') refreshCustomers();
-  if (activeTab === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); }
+  if (activeTab === 'templates') refreshTemplates();
+  if (activeTab === 'broadcast') { pollBroadcastStatus(); refreshUnsub(); refreshSchedules(); }
+  if (activeTab === 'reports') refreshReports();
 }, 3000);
+(function setDefaultScheduleTime() {
+  var input = document.getElementById('sstime');
+  if (!input || input.value) return;
+  var d = new Date(Date.now() + 60 * 60 * 1000);
+  d.setSeconds(0, 0);
+  input.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+})();
+refreshTemplates();
 refresh();
 </script>
 </body>

@@ -1,6 +1,6 @@
 # WhatsApp ⇄ BUSY SMS Bridge
 
-Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website.
+Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website. **v1.8.0** adds scheduled broadcasts, WhatsApp delivery receipts, customer tags + bill history, PDF bill/document sending and dashboard analytics.
 
 BUSY thinks it is calling a normal SMS gateway. This app receives that HTTP request and delivers the message over WhatsApp through a WhatsApp Web (QR) login running on Render.
 
@@ -34,12 +34,21 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)
 - 🌗 **Dark / Light / System theme** — one button on the header; System mode follows your phone automatically. Saved in the browser.
 - ✨ **Smooth dashboard animations** — fade-in cards, chat bubbles, pulsing QR and status dots. Automatic reduced-motion fallback (renders instantly with animations off).
 - 👥 **Full customer management** (Customers tab): view, search, **rename**, **delete** and **CSV download** of the customer list.
-- 💾 **One-click backup & restore inside the website** (Customers tab): the **💾 Backup download** button saves one JSON file with **all customers + full chat history + STOP list**; the **♻️ Restore from file** button uploads it after a redeploy and **merges** everything back (no customer is deleted, messages are not duplicated).
+- 💾 **One-click backup & restore inside the website** (Customers tab): the **💾 Backup download** button saves one JSON file with **all customers + full chat history + STOP list + tags/bills/schedules/delivery records**; the **♻️ Restore from file** button uploads it after a redeploy and **merges** everything back (no customer is deleted, messages are not duplicated).
 - 📢 **Broadcast list as editable CSV** (Broadcast tab): download the customer list, edit it in Excel, then **♻️ Restore from file** imports it back with a merge. Numbers marked **STOP** in the CSV stay excluded from broadcast.
 
-## The three messages per bill (v1.4.0)
+## What's new in v1.8.0
 
-Every BUSY request delivers **three messages**, a few seconds apart so WhatsApp never blocks them:
+- 📅 **Scheduled broadcast** (Broadcast tab): choose all customers, comma-separated numbers, or customers with tags. The scheduler checks every 15 seconds, respects STOP, keeps progress and can be cancelled while scheduled/running. Scheduled photo/PDF media uses a public `imageUrl` / `documentUrl`.
+- ✅ **Delivery report** (Reports tab): outgoing WhatsApp message IDs are tracked and `messages.update` receipts change status to **sent / delivered / read / failed**. `/deliveries` supports status, number and text filters.
+- 👥 **Customer tags + history**: add tags such as `VIP` or `regular`, filter broadcasts by them, and open a customer's saved chats + parsed BUSY bills. Tags are included in CSV and JSON backup/restore.
+- ✍️ **Editable message templates** (Templates tab): create/edit/delete saved templates and use `{{customer_name}}`, `{{number}}`, `{{invoice}}`, `{{amount}}`, `{{date}}`, `{{doc_type}}`, `{{file_link}}`, `{{message}}` and `{{shop}}`. Reply, broadcast, scheduled broadcast and BUSY custom-template flows render variables per customer.
+- 📄 **PDF bills/documents**: BUSY `files.busy.in` links are downloaded and sent as WhatsApp PDF documents in addition to the bill card, payment QR and template. You can also send a PDF from dashboard reply/broadcast or with `/send?...&document=PDF_URL` (maximum 15 MB).
+- 📊 **Dashboard analytics** (Reports tab): 7/30/90-day sent, delivered, read, failed, bill, bill-value and reply totals with daily charts. Bill value means generated bill value, **not confirmed payment**.
+
+## The base messages per bill (v1.4.0)
+
+Every BUSY request delivers **three base messages**, a few seconds apart so WhatsApp never blocks them. When BUSY includes a `files.busy.in` PDF link, the PDF is sent as an **additional document** before the payment QR/template:
 
 **1) BUSY bill details — stylish frame** (date and amount auto-bolded when detected):
 
@@ -103,16 +112,21 @@ _Your happiness is our priority_ 💖
 - **Customer replies** — incoming WhatsApp messages appear in the dashboard "Replies" tab; reply with text or photo directly from the dashboard
 - **Auto read-marking + draft auto-save** in the chat (v1.7.0)
 - **Customer management** — rename, delete, CSV export on the Customers tab (v1.7.0)
-- **Backup & restore file** — customers + chat history + STOP list in one JSON, download/upload inside the website (v1.7.0)
+- **Backup & restore file** — customers + chat history + STOP list + tags/bills/schedules/delivery records in one JSON, download/upload inside the website (v1.7.0/v1.8.0)
 - **Broadcast list CSV** — editable download and import/restore on the Broadcast tab (v1.7.0)
-- **Broadcast** — send a message (text + photo) to ALL customers in one click, with live progress
+- **Broadcast** — send a message (text + photo/PDF) to ALL customers in one click, with live progress
+- **Scheduled broadcast** — persistent date/time jobs with all/numbers/tags audiences and cancel support (v1.8.0)
+- **Delivery report + analytics** — WhatsApp sent/delivered/read receipts and 7/30/90-day dashboard charts (v1.8.0)
+- **Customer tags + bill history** — tag customers, filter broadcasts and open saved chats/parsed bills (v1.8.0)
+- **Editable message templates** — saved template CRUD + per-customer variable substitution in reply/broadcast/BUSY flows (v1.8.0)
+- **PDF documents** — automatic BUSY bill PDFs plus dashboard/API PDF sending (v1.8.0)
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
 - **Dark / Light / System theme + animations** (v1.7.0)
 - Self-ping keep-alive to reduce Render free-tier sleep
-- Stylish flow fixed in the code: bill details first, payment QR second, thank-you template last. `FORCE_DEFAULT_MESSAGE` is **on by default** (set `false` to skip the bill-details frame + template; the payment QR stays on unless you also set `PAYMENT_QR_ENABLED=false`). Dashboard test messages keep their own text and never get a payment QR.
+- Stylish flow fixed in the code: bill details first, optional PDF document, payment QR, thank-you template last. `FORCE_DEFAULT_MESSAGE` is **on by default** (set `false` to skip the bill-details frame + template; the payment QR stays on unless you also set `PAYMENT_QR_ENABLED=false`). Dashboard test messages keep their own text and never get a payment QR.
 
-> Logs, chats and the customer list are kept in memory + `store.json` inside the container. Render **redeploys** wipe them — use the Customers tab **💾 Backup download** button before a deploy and **♻️ Restore from file** afterwards to bring everything back (v1.7.0).
+> Logs, chats, customers, tags, bills, delivery records and schedules are kept in memory + `store.json` inside the container. Render **redeploys** wipe them — use the Customers tab **💾 Backup download** button before a deploy and **♻️ Restore from file** afterwards to bring everything back (v1.7.0/v1.8.0).
 
 ## Deploy on Render (free)
 
@@ -206,27 +220,37 @@ Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact para
 
 | Path | Purpose |
 |---|---|
-| `/` | Dashboard: QR login, BUSY logs, customer replies, broadcast, customer management, backup/restore |
-| `/send?mobile=..&message=..` | Gateway endpoint for BUSY (GET/POST). Optional `&image=URL` sends a photo with the message as caption |
+| `/` | Dashboard: QR login, BUSY logs, customer replies, broadcast/schedules, customer management, backup/restore and Reports |
+| `/send?mobile=..&message=..` | Gateway endpoint for BUSY (GET/POST). Optional `&image=URL` sends a photo; `&document=PDF_URL` sends a PDF; `&templateId=..` selects a saved custom template. BUSY `files.busy.in` links are sent automatically as PDF documents |
 | `/logs` | Recent BUSY/manual send activity (JSON) |
+| `/deliveries?status=read&number=..&q=..` | WhatsApp delivery receipt report with filters (v1.8.0) |
+| `/analytics?days=7` | 7/30/90-day dashboard analytics and daily aggregates (v1.8.0) |
+| `/templates` | GET saved templates; POST `{id?, name, body}` to create/update (v1.8.0) |
+| `/templates/render` | POST `{templateId, number?, message?}` — preview per-customer variable rendering (v1.8.0) |
+| `/templates/delete` | POST `{id}` (or `DELETE /templates/:id`) — delete a template (v1.8.0) |
 | `/chats` | Customer contacts + last 100 messages per chat (JSON) |
 | `/chats/read` | POST `{number}` — mark that chat as read |
-| `/reply` | POST `{mobile, message, imageBase64?, imageUrl?}` — reply to one customer from the dashboard |
-| `/broadcast` | POST `{message, imageUrl?, imageBase64?, numbers?}` — send to ALL customers (background job). STOP-kora customers are skipped automatically |
+| `/reply` | POST `{mobile, message?, templateId?, templateBody?, imageBase64?, imageUrl?, documentBase64?, documentUrl?, documentName?}` — reply with text/template, photo or PDF |
+| `/broadcast` | POST `{message?, templateId?, templateBody?, imageUrl?, imageBase64?, documentUrl?, documentBase64?, numbers?, tags?}` — immediate background broadcast with per-customer template variables; STOP customers are skipped |
+| `/broadcast/schedule` | POST `{message?, templateId?, templateBody?, runAt, numbers?, tags?, imageUrl?, documentUrl?}` — create a persistent scheduled broadcast (v1.8.0) |
+| `/broadcast/schedules` | List scheduled/completed/cancelled broadcasts (v1.8.0) |
+| `/broadcast/schedule/cancel` | POST `{id}` — cancel a scheduled/running job (v1.8.0) |
 | `/broadcast/status` | Broadcast progress + customer / unsubscribed counters |
 | `/broadcast/list` | Broadcast customer list as CSV download (STOP column included) — edit in Excel and import back (v1.7.0) |
 | `/customers/export` | Customer list as CSV download (v1.7.0) |
 | `/customers/rename` | POST `{number, name}` — rename a customer (v1.7.0) |
 | `/customers/delete` | POST `{number}` — delete a customer (v1.7.0) |
-| `/customers/backup` | One-click full backup: customers + chat history + STOP list as JSON download (v1.7.0) |
+| `/customers/backup` | One-click full backup: customers + chats + STOP + tags/bills/schedules/deliveries as JSON download (v1.7.0/v1.8.0) |
 | `/customers/restore` | POST a backup JSON / CSV file — merge-restores everything after a redeploy (v1.7.0) |
 | `/customers/import` | POST a CSV file — import/merge the customer + broadcast list (v1.7.0) |
+| `/customers/history?number=..` | Saved chats + parsed bill history for one customer (v1.8.0) |
+| `/customers/tags` | POST `{number, tags}` to replace tags, or `{number, add, remove}` to edit them (v1.8.0) |
 | `/unsub` | List of unsubscribed customers (JSON) |
 | `/unsub/remove` | POST `{number}` — manually resubscribe a customer |
 | `/check?mobile=..` | Check whether a number is registered on WhatsApp |
 | `/status` | JSON connection status (includes `version`, `payment_qr`, `payment_upi_id`, `customers`, `unsubscribed`, `unread`) |
 | `/qr` | JSON + QR image for login |
-| `/media/..` | Photos customers sent you (downloaded by the app) |
+| `/media/..` | Photos and PDF documents customers sent you (downloaded by the app) |
 | `/ping` | Health check |
 
 ## Important notes
@@ -260,3 +284,4 @@ node index.js
 8. কাস্টমার **STOP** রিপ্লাই দিলে সে auto-unsubscribe হবে (BUSY মেসেজ ও broadcast তার কাছে আর যাবে না), **START** রিপ্লাই দিলে আবার subscribe হবে। Broadcast ট্যাবে unsubscribed লিস্ট ও Resubscribe বাটন আছে।
 9. শুধু "Thank You" টেমপ্লেট গেলে (বিল ডিটেইলস/QR না গেলে) বুঝতে হবে BUSY থেকে message টেক্সট আসছে না — BUSY-র SMS Configuration-এ Gateway URL-এ `&message=MSG` (আপনার BUSY যে placeholder দেখায়) আছে কিনা আর SMS body খালি কিনা চেক করুন। Dashboard Logs-এ এখন `raw_params` দেখায় BUSY আসলে কী কী প্যারামিটার পাঠাচ্ছে।
 10. **v1.7.0 Dashboard:** হেডারে থিম বাটন (Dark → Light → System), রিপ্লাই এখন অটো রিড (নীল টিক), চ্যাটে লেখা ড্রাফট অটো-সেভ হয়। **Customers** ট্যাবে কাস্টমার খোঁজা, rename, delete ও CSV ডাউনলোড; **💾 Backup download** দিয়ে সব কাস্টমার + পুরো চ্যাট হিস্ট্রি + STOP লিস্ট এক ফাইলে সেভ; deploy-র পরে **♻️ Restore from file** দিয়ে সেই ফাইল আপলোড করলে সব ফেরত আসে (merge, কেউ delete হয় না)। **Broadcast** ট্যাবে কাস্টমার লিস্ট CSV ডাউনলোড করে Excel-এ এডিট করে আবার ইমপোর্ট করা যায়।
+11. **v1.8.0:** **Broadcast** ট্যাবে Scheduled Broadcast দিয়ে date/time, numbers বা tags নির্বাচন করুন; **Reports** ট্যাবে analytics ও WhatsApp delivery report দেখুন। **Customers** ট্যাবে History/Tags এবং **Templates** ট্যাবে variable-সহ message template edit করুন; reply/broadcast/schedule-এ template ও PDF attach করুন। BUSY bill text-এ `files.busy.in` link থাকলে PDF স্বয়ংক্রিয়ভাবে document হিসেবে যায়।
