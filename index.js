@@ -1,5 +1,5 @@
 /**
- * WhatsApp <-> BUSY SMS Bridge  (v1.8.0)
+ * WhatsApp <-> BUSY SMS Bridge  (v1.9.0)
  * --------------------------------------------------------------
  * BUSY billing software (SMS Configuration) calls:
  *     GET /send?mobile=MOB&message=MSG
@@ -52,6 +52,8 @@
  *   tags and parsed bill history, editable message templates with variables,
  *   PDF documents (including BUSY file links), and /analytics dashboard aggregates. Old store.json/backup files migrate
  *   without losing their existing contacts, chats or STOP entries.
+ * v1.9.0: themed main-dashboard RAM/CPU/current-time/active cards, persistent shop address, bill-date +100-day
+ *   return dates, and incoming-customer 1–4 choice-menu + bill-history auto-replies (STOP/START and opted-out customers excluded).
  *
  * Dashboard features:
  *   - Logs tab   : every BUSY/manual send request (received or not)
@@ -69,6 +71,7 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const QRCode = require('qrcode');
 const pino = require('pino');
 const {
@@ -80,7 +83,7 @@ const {
 } = require('@whiskeysockets/baileys');
 
 // ---------------- configuration ----------------
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.API_KEY || '';
 const COUNTRY_CODE = (process.env.COUNTRY_CODE || '91').replace(/\D/g, '') || '91';
@@ -101,6 +104,14 @@ const FORCE_DEFAULT_MESSAGE = String(process.env.FORCE_DEFAULT_MESSAGE || 'true'
 const PAYMENT_UPI_ID = (process.env.PAYMENT_UPI_ID || 'MSMAAMANASASAREEKUTHIR.eazypay@icici').trim();
 const PAYMENT_PAYEE_NAME = (process.env.PAYMENT_PAYEE_NAME || 'MA MANASHA SAREE KUTHIR').trim();
 const PAYMENT_QR_ENABLED = String(process.env.PAYMENT_QR_ENABLED || 'true').toLowerCase() !== 'false';
+// Shop identity is shared by the dashboard, bill cards, templates and the
+// incoming-message bill-history auto-reply. Set SHOP_ADDRESS to change it.
+const SHOP_ADDRESS = (process.env.SHOP_ADDRESS || 'Santipur Gobindapur Sonitala nearby Samiti ghorer samne').trim().slice(0, 300);
+const AUTO_REPLY_ENABLED = String(process.env.AUTO_REPLY_ENABLED || 'true').toLowerCase() !== 'false';
+const AUTO_REPLY_MAX_BILLS = 10;
+const AUTO_REPLY_LOCATION = 'Santipur, Gobindapur Sonitala nearby Samiti ghorer samne';
+const AUTO_REPLY_VIDEO_CALL_RULES = 'Prepaid orders only. Minimum purchase: Rs. 3,000. Video-call facility is available for orders meeting these conditions.';
+const AUTO_REPLY_SHOP_TIME = 'Open every day from 9:00 AM to 8:00 PM.';
 
 // exact MA MANASHA SAREE KUTHIR template is built into the code on purpose:
 // an old DEFAULT_MESSAGE env var on Render can no longer override it with stale text
@@ -126,12 +137,16 @@ function styleBusyDetails(raw) {
   const body = text
     .replace(/dated\s*[:\-]?\s*(\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4})/i, 'dated *$1*')
     .replace(/\b((?:rs|inr)\.?\s*)([\d][\d,]*(?:\.\d{1,2})?)/i, '*$1$2*');
+  const parsedBill = parseBusyBill(text);
+  const returnDate = calculateReturnDate(parsedBill.date, 100).display;
   return [
     '\u{1F9FE} *MA MANASHA SAREE KUTHIR* \u{1F9FE}',
     line,
     '',
     body,
     '',
+    ...(returnDate ? ['\u{1F5D3}\uFE0F Return Date: *' + returnDate + '* (Bill Date + 100 days)', ''] : []),
+    ...(SHOP_ADDRESS ? ['\u{1F3EA} *Shop Address:* ' + SHOP_ADDRESS, ''] : []),
     line,
   ].join('\n');
 }
@@ -177,6 +192,62 @@ function parseBusyBill(raw) {
   return bill;
 }
 
+// Bill dates arrive from BUSY as DD-MM-YYYY or DD/MM/YYYY (and older backups
+// may contain ISO dates). Keep date arithmetic in UTC so daylight-saving or
+// the server timezone can never move the return date by one day.
+function parseBillDate(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
+  }
+  const raw = String(value).trim();
+  let year, month, day;
+  let match = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\b|T|\s)/);
+  if (match) {
+    year = Number(match[1]); month = Number(match[2]); day = Number(match[3]);
+  } else {
+    match = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:\b|\s)/);
+    if (!match) return null;
+    day = Number(match[1]); month = Number(match[2]); year = Number(match[3]);
+    if (year < 100) year += 2000;
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return date;
+}
+
+function formatBillDate(date, separator) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return [pad(date.getUTCDate()), pad(date.getUTCMonth() + 1), date.getUTCFullYear()].join(separator || '-');
+}
+
+function calculateReturnDate(value, days) {
+  const date = parseBillDate(value);
+  if (!date) return { display: '', iso: '' };
+  const raw = String(value || '');
+  const separator = raw.includes('/') ? '/' : raw.includes('.') ? '.' : '-';
+  date.setUTCDate(date.getUTCDate() + (Number(days) || 100));
+  return { display: formatBillDate(date, separator), iso: date.toISOString().slice(0, 10) };
+}
+
+function ensureBillReturnDate(bill) {
+  if (!bill || typeof bill !== 'object') return bill;
+  // Preserve a return date imported from a newer backup, but fill the ISO
+  // alias for older records which only had the display value.
+  const existing = parseBillDate(bill.returnDate);
+  if (existing) {
+    bill.returnDateISO = existing.toISOString().slice(0, 10);
+    return bill;
+  }
+  const calculated = calculateReturnDate(bill.date || bill.time, 100);
+  if (calculated.iso) {
+    bill.returnDate = calculated.display;
+    bill.returnDateISO = calculated.iso;
+  }
+  return bill;
+}
+
 // v1.4.2: build the FIRST message for BUSY's real bill wording -- a clean
 // structured bill card (customer / date / bill no / amount / invoice PDF
 // link / regards). If nothing was parsed, fall back to the old stylish
@@ -197,10 +268,13 @@ function buildBillDetails(raw, bill) {
     '',
   ];
   if (bill.name) rows.push('\u{1F464} Customer: *' + bill.name + '*');
-  if (bill.date) rows.push('\u{1F4C5} Date: *' + bill.date + '*');
+  if (bill.date) rows.push('\u{1F4C5} Bill Date: *' + bill.date + '*');
+  const returnDate = bill.returnDate || bill.returnDateISO || calculateReturnDate(bill.date, 100).display;
+  if (returnDate) rows.push('\u{1F5D3}\uFE0F Return Date: *' + returnDate + '* (Bill Date + 100 days)');
   if (bill.invoice) rows.push('\u{1F9FE} Bill No: *' + bill.invoice + '*');
   if (bill.amount) rows.push('\u{1F4B0} Amount: *Rs. ' + bill.amount + '*');
   if (bill.fileLink) rows.push('', '\u{1F517} ' + bill.fileLink);
+  if (SHOP_ADDRESS) rows.push('', '\u{1F3EA} *Shop Address:* ' + SHOP_ADDRESS);
   rows.push('', line, '\u{1F48C} _Regards, ' + (bill.regards || 'MA MANASHA SAREE KUTHIR') + '_');
   return rows.join('\n');
 }
@@ -234,6 +308,7 @@ function buildPaymentCaption(bill) {
     '',
     '\u2705 _If you have already paid, please ignore this message._',
     '',
+    ...(SHOP_ADDRESS ? ['\u{1F3EA} *Shop Address:* ' + SHOP_ADDRESS, ''] : []),
     line,
     '\u{1F3EA} *MA MANASHA SAREE KUTHIR*'
   );
@@ -349,6 +424,7 @@ try {
       store.deliveries = Array.isArray(loaded.deliveries) ? loaded.deliveries : [];
       store.schedules = Array.isArray(loaded.schedules) ? loaded.schedules : [];
       store.templates = Array.isArray(loaded.templates) ? loaded.templates : store.templates;
+      store.bills.forEach(ensureBillReturnDate);
       // Contacts created by older versions did not have a tags field.
       Object.keys(store.contacts).forEach((number) => {
         const contact = store.contacts[number];
@@ -430,7 +506,9 @@ function syncDefaultTemplate() {
 function renderTemplate(template, number, raw, bill) {
   const contact = store.contacts[number] || {};
   const latest = billsForCustomer(number)[0] || {};
+  ensureBillReturnDate(latest);
   const parsed = typeof bill === 'string' ? parseBusyBill(bill) : bill || (raw ? parseBusyBill(raw) : {}) || {};
+  const parsedReturnDate = calculateReturnDate(parsed.date, 100);
   const customerName = parsed.name || contact.name || latest.name || 'Customer';
   const invoice = parsed.invoice || latest.invoice || '';
   const context = {
@@ -444,10 +522,14 @@ function renderTemplate(template, number, raw, bill) {
     bill_no: invoice,
     amount: parsed.amount || latest.amount || '',
     date: parsed.date || latest.date || '',
+    bill_date: parsed.date || latest.date || '',
+    return_date: parsed.returnDate || parsedReturnDate.display || latest.returnDate || '',
+    return_date_iso: parsed.returnDateISO || parsedReturnDate.iso || latest.returnDateISO || '',
     doc_type: parsed.docType || latest.docType || '',
     file_link: parsed.fileLink || latest.fileLink || '',
     message: String(raw || ''),
     shop: PAYMENT_PAYEE_NAME,
+    shop_address: SHOP_ADDRESS,
   };
   const body = typeof template === 'string' ? template : String((template && template.body) || '');
   return body.replace(/\{\{\s*([A-Za-z0-9_-]+)\s*\}\}/g, (match, key) => {
@@ -462,6 +544,8 @@ function recordBill(number, raw, status) {
   const parsed = parseBusyBill(raw);
   const contact = ensureContact(number) || {};
   const amountValue = parsed.amount ? Number(String(parsed.amount).replace(/,/g, '')) : null;
+  const recordedAt = nowIso();
+  const returnDate = calculateReturnDate(parsed.date || recordedAt, 100);
   const entry = {
     id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
     number,
@@ -470,11 +554,13 @@ function recordBill(number, raw, status) {
     amount: parsed.amount || '',
     amountValue: Number.isFinite(amountValue) ? amountValue : null,
     date: parsed.date || '',
+    returnDate: returnDate.display,
+    returnDateISO: returnDate.iso,
     docType: parsed.docType || '',
     fileLink: parsed.fileLink || '',
     raw: String(raw || '').slice(0, 4000),
     status: status || 'sent',
-    time: nowIso(),
+    time: recordedAt,
   };
   store.bills.unshift(entry);
   if (store.bills.length > MAX_BILLS) store.bills.length = MAX_BILLS;
@@ -490,6 +576,85 @@ function updateBillStatus(id, status, error) {
   bill.updatedAt = nowIso();
   if (error) bill.error = String(error).slice(0, 500);
   persistStore();
+}
+
+// Incoming customer messages receive a useful, non-promotional receipt:
+// their saved bill history, bill date + 100 days return date, and shop address.
+// STOP/START and opted-out customers are handled before this function is called.
+function buildBillHistoryAutoReply(number) {
+  const contact = ensureContact(number) || {};
+  const allBills = billsForCustomer(number);
+  const bills = allBills.slice(0, AUTO_REPLY_MAX_BILLS).map(ensureBillReturnDate);
+  const rows = [
+    '\u{1F6CD}\uFE0F *MA MANASHA SAREE KUTHIR*',
+    '',
+    '\u2705 *Thank you for contacting us.*',
+  ];
+  const customerName = contact.name || (bills[0] && bills[0].name) || '';
+  if (customerName) rows.push('Dear *' + customerName + '*,');
+  rows.push('', '\u{1F4C4} *Your Bill History*');
+  if (!bills.length) {
+    rows.push('', '_No saved bill history yet._');
+  } else {
+    rows.push('');
+    bills.forEach((bill, index) => {
+      ensureBillReturnDate(bill);
+      const title = String(bill.invoice || bill.docType || ('Bill ' + (index + 1))).slice(0, 100);
+      const lines = [(index + 1) + '. *' + title + '*'];
+      if (bill.date) lines.push('Bill Date: ' + bill.date);
+      const returnDate = bill.returnDate || bill.returnDateISO || calculateReturnDate(bill.date, 100).display || calculateReturnDate(bill.time, 100).display;
+      if (returnDate) lines.push('Return Date: ' + returnDate + ' (Bill Date + 100 days)');
+      if (bill.amount) lines.push('Amount: Rs. ' + bill.amount);
+      if (bill.status) lines.push('Status: ' + bill.status);
+      rows.push(lines.join('\n'));
+    });
+    if (allBills.length > bills.length) rows.push('_...and ' + (allBills.length - bills.length) + ' more bill(s) in the dashboard._');
+  }
+  if (SHOP_ADDRESS) rows.push('', '\u{1F3EA} *Shop Address:*', SHOP_ADDRESS);
+  rows.push('', '_Reply STOP to unsubscribe._');
+  return rows.join('\n');
+}
+
+function buildAutoReplyMenu() {
+  return [
+    '*AUTO REPLY MENU*',
+    'Please reply with 1, 2, 3 or 4 for details:',
+    '',
+    '1. *Location*',
+    AUTO_REPLY_LOCATION,
+    '',
+    '2. *Video Call Rules*',
+    AUTO_REPLY_VIDEO_CALL_RULES,
+    '',
+    '3. *Shop Time*',
+    AUTO_REPLY_SHOP_TIME,
+    '',
+    '4. *Bill History*',
+    'Reply 4 to view your saved bill history.',
+  ].join('\n');
+}
+
+function parseAutoReplyChoice(text) {
+  const match = String(text || '').trim().match(/^([1-4])(?:\s*[!.,])?$/);
+  return match ? match[1] : null;
+}
+
+function buildAutoReplyChoice(number, choice) {
+  if (choice === '4') return buildBillHistoryAutoReply(number);
+  const details = {
+    '1': ['*1. Location*', AUTO_REPLY_LOCATION],
+    '2': ['*2. Video Call Rules*', AUTO_REPLY_VIDEO_CALL_RULES],
+    '3': ['*3. Shop Time*', AUTO_REPLY_SHOP_TIME],
+  };
+  const selected = details[choice];
+  if (!selected) return buildAutoReplyMenu();
+  return [
+    '*AUTO REPLY MENU*',
+    '',
+    ...selected,
+    '',
+    '_Please reply 1, 2, 3 or 4 for more details._',
+  ].join('\n');
 }
 
 const DELIVERY_STATUS_BY_CODE = {
@@ -634,6 +799,59 @@ function totalUnread() {
   let n = 0;
   for (const k of Object.keys(store.contacts)) n += store.contacts[k].unread || 0;
   return n;
+}
+
+// Lightweight server metrics for the main dashboard. CPU is calculated from
+// consecutive os.cpus() samples (not process.cpuUsage(), which would only show
+// this Node process). The first sample establishes a baseline; later status
+// polls report the average usage since the previous sample.
+let lastCpuSample = null;
+let cachedCpuPercent = 0;
+function readCpuTimes() {
+  return (os.cpus() || []).reduce((total, cpu) => {
+    const times = cpu && cpu.times ? cpu.times : {};
+    ['user', 'nice', 'sys', 'idle', 'irq'].forEach((key) => { total[key] = (total[key] || 0) + (Number(times[key]) || 0); });
+    return total;
+  }, {});
+}
+
+function getSystemMetrics() {
+  const now = Date.now();
+  const times = readCpuTimes();
+  if (!lastCpuSample) {
+    lastCpuSample = { at: now, times };
+  } else if (now - lastCpuSample.at >= 500) {
+    const keys = ['user', 'nice', 'sys', 'idle', 'irq'];
+    const previous = lastCpuSample.times || {};
+    let totalDelta = 0;
+    let idleDelta = 0;
+    keys.forEach((key) => {
+      const delta = Math.max(0, (times[key] || 0) - (previous[key] || 0));
+      totalDelta += delta;
+      if (key === 'idle') idleDelta += delta;
+    });
+    if (totalDelta > 0) cachedCpuPercent = Math.max(0, Math.min(100, Math.round((1 - idleDelta / totalDelta) * 1000) / 10));
+    lastCpuSample = { at: now, times };
+  }
+  const totalMemory = Math.max(0, Number(os.totalmem()) || 0);
+  const freeMemory = Math.max(0, Math.min(totalMemory, Number(os.freemem()) || 0));
+  const usedMemory = Math.max(0, totalMemory - freeMemory);
+  const mb = (bytes) => Math.round((bytes / 1024 / 1024) * 10) / 10;
+  return {
+    current_time: nowIso(),
+    uptime_seconds: Math.floor(process.uptime()),
+    ram: {
+      used: usedMemory,
+      total: totalMemory,
+      free: freeMemory,
+      used_mb: mb(usedMemory),
+      total_mb: mb(totalMemory),
+      free_mb: mb(freeMemory),
+      percent: totalMemory ? Math.round((usedMemory / totalMemory) * 1000) / 10 : 0,
+    },
+    cpu_percent: cachedCpuPercent,
+    cpu_load_average: (os.loadavg() || [0])[0] || 0,
+  };
 }
 
 // ---- STOP unsubscribe helpers ----
@@ -1093,6 +1311,26 @@ async function startSock() {
             continue;
           }
 
+          // General auto-reply for every other incoming customer chat. A normal
+          // message gets both the choice menu and bill history; an exact 1/2/3/4
+          // reply gets only that option's details. STOP/START above keep their
+          // dedicated flows, and opted-out customers are never sent another message.
+          if (AUTO_REPLY_ENABLED && !isUnsubscribed(key)) {
+            try {
+              const choice = parseAutoReplyChoice(plain);
+              const autoReply = choice
+                ? buildAutoReplyChoice(key, choice)
+                : buildAutoReplyMenu() + '\n\n' + buildBillHistoryAutoReply(key);
+              const autoResult = await sendTracked(jid, { text: autoReply }, { source: 'auto_reply', message: autoReply });
+              const autoDeliveryId = deliveryIdFromResult(autoResult);
+              addChatMessage(key, 'out', { text: autoReply, deliveryId: autoDeliveryId, source: 'auto_reply' });
+              addLog({ source: 'auto_reply', mobile: key, message: autoReply, status: 'sent', deliveryId: autoDeliveryId });
+              console.log('[AUTO_REPLY] bill history sent -> ' + jid);
+            } catch (e) {
+              addLog({ source: 'auto_reply', mobile: key, message: '[bill history auto-reply]', status: 'failed', error: String((e && e.message) || e) });
+            }
+          }
+
           // mark as read so no double blue-tick surprises
           try { await sock.readMessages([m.key]); } catch (_) {}
         } catch (e) {
@@ -1222,9 +1460,11 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'dashboar
 
 app.get('/ping', (req, res) => res.json({ ok: true, state, number: connectedNumber }));
 
-app.get('/status', (req, res) =>
+app.get('/status', (req, res) => {
+  const system = getSystemMetrics();
   res.json({
     state,
+    active: state === 'connected',
     number: connectedNumber,
     queued: queue.length,
     country_code: COUNTRY_CODE,
@@ -1236,9 +1476,15 @@ app.get('/status', (req, res) =>
     unread: totalUnread(),
     deliveries: store.deliveries.length,
     scheduled: store.schedules.filter((schedule) => schedule && schedule.status === 'scheduled').length,
-    uptime_seconds: Math.floor(process.uptime()),
-  })
-);
+    uptime_seconds: system.uptime_seconds,
+    current_time: system.current_time,
+    ram: system.ram,
+    cpu: system.cpu_percent,
+    system,
+    shop_address: SHOP_ADDRESS,
+    auto_reply: AUTO_REPLY_ENABLED,
+  });
+});
 
 app.get('/qr', async (req, res) => {
   let qrDataUrl = null;
@@ -1405,7 +1651,9 @@ app.get('/customers/history', requireKey, (req, res) => {
     number,
     contact: Object.assign({}, contact, { unsubscribed: isUnsubscribed(number) }),
     messages: store.chats[number] || [],
-    bills: billsForCustomer(number),
+    bills: billsForCustomer(number).map(ensureBillReturnDate),
+    shop_address: SHOP_ADDRESS,
+    auto_reply: AUTO_REPLY_ENABLED,
   });
 });
 
@@ -1616,12 +1864,14 @@ app.post('/customers/restore', requireKey, (req, res) => {
       const key = String(bill.id || (number + '|' + (bill.invoice || '') + '|' + (bill.time || '')));
       if (billKeys.has(key)) return;
       billKeys.add(key);
-      store.bills.push(Object.assign({}, bill, {
+      const restoredBill = Object.assign({}, bill, {
         id: key,
         number,
         raw: String(bill.raw || '').slice(0, 4000),
         amountValue: Number(bill.amountValue) || null,
-      }));
+      });
+      ensureBillReturnDate(restoredBill);
+      store.bills.push(restoredBill);
       billsAdded++;
     });
     store.bills.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));

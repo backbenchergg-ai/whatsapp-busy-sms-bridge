@@ -19,6 +19,10 @@ services:
         sync: false          # optional - custom message, use \n for new line
       - key: FORCE_DEFAULT_MESSAGE
         value: "true"        # v1.3.0: BUSY request = bill details (styled) first, then the thank-you template
+      - key: SHOP_ADDRESS
+        value: "Santipur Gobindapur Sonitala nearby Samiti ghorer samne"
+      - key: AUTO_REPLY_ENABLED
+        value: "true"        # incoming customer chats receive bill history + bill date +100 days
     # For 24/7 session persistence on a paid plan, add a disk:
     # disks:
     #   - name: wa-session

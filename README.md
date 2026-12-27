@@ -1,6 +1,6 @@
 # WhatsApp ⇄ BUSY SMS Bridge
 
-Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website. **v1.8.0** adds scheduled broadcasts, WhatsApp delivery receipts, customer tags + bill history, PDF bill/document sending and dashboard analytics.
+Customers get an automatic **WhatsApp** message when you save/print a bill in **BUSY Accounting Software** — using BUSY's own SMS configuration, with **no paid SMS gateway needed**. From **v1.4.0** every bill also carries a **UPI payment QR code** with the bill amount pre-filled. From **v1.7.0** the dashboard is a full control centre: dark/light/system theme, auto read-marking, customer management (rename / delete / CSV) and one-click **backup + restore** of customers, chat history and the STOP list — all inside the website. **v1.8.0** adds scheduled broadcasts, WhatsApp delivery receipts, customer tags + bill history, PDF bill/document sending and dashboard analytics. **v1.9.0** adds a themed live server overview (WhatsApp active state, current time, RAM and CPU), bill-date +100-day return dates, shop address, and bill-history auto-replies for incoming customer messages.
 
 BUSY thinks it is calling a normal SMS gateway. This app receives that HTTP request and delivers the message over WhatsApp through a WhatsApp Web (QR) login running on Render.
 
@@ -45,6 +45,14 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)
 - ✍️ **Editable message templates** (Templates tab): create/edit/delete saved templates and use `{{customer_name}}`, `{{number}}`, `{{invoice}}`, `{{amount}}`, `{{date}}`, `{{doc_type}}`, `{{file_link}}`, `{{message}}` and `{{shop}}`. Reply, broadcast, scheduled broadcast and BUSY custom-template flows render variables per customer.
 - 📄 **PDF bills/documents**: BUSY `files.busy.in` links are downloaded and sent as WhatsApp PDF documents in addition to the bill card, payment QR and template. You can also send a PDF from dashboard reply/broadcast or with `/send?...&document=PDF_URL` (maximum 15 MB).
 - 📊 **Dashboard analytics** (Reports tab): 7/30/90-day sent, delivered, read, failed, bill, bill-value and reply totals with daily charts. Bill value means generated bill value, **not confirmed payment**.
+
+## What's new in v1.9.0
+
+- 🖥️ **Main dashboard overview**: beautiful dark/light/system-themed cards show WhatsApp **Active/Offline**, a live current clock, RAM used/total and CPU usage. `/status` also exposes `current_time`, `ram`, `cpu` and `system` metrics.
+- 📍 **Shop address**: `Santipur Gobindapur Sonitala nearby Samiti ghorer samne` is shown on the dashboard, bill cards, payment captions and auto-replies. Override with `SHOP_ADDRESS`.
+- 🗓️ **Bill history + return date**: each parsed bill stores `returnDate` and `returnDateISO`, calculated as **bill date + 100 days** (not today + 100 days). Old saved bills are migrated automatically; the Customers → History panel shows both dates.
+- 🤖 **Professional choice menu + bill-history auto-reply**: a normal incoming customer message receives a polished auto-reply menu **and** the latest saved bills (up to 10), bill date, return date, amount/status and shop address. Reply exactly **1** for Location, **2** for Video Call Rules, **3** for Shop Time, or **4** for Bill History to receive that detail. The menu uses the confirmed wording: **“Prepaid orders only. Minimum purchase: Rs. 3,000. Video-call facility is available for orders meeting these conditions.”** Shop time is **“Open every day from 9:00 AM to 8:00 PM.”** Replies are deterministic; no external AI service is required. STOP/START keep their dedicated replies, and opted-out customers are not messaged. Set `AUTO_REPLY_ENABLED=false` to disable this feature.
+- ✍️ **Template variables**: `{{bill_date}}`, `{{return_date}}`, `{{return_date_iso}}` and `{{shop_address}}` are also available in editable templates.
 
 ## The base messages per bill (v1.4.0)
 
@@ -119,6 +127,8 @@ _Your happiness is our priority_ 💖
 - **Delivery report + analytics** — WhatsApp sent/delivered/read receipts and 7/30/90-day dashboard charts (v1.8.0)
 - **Customer tags + bill history** — tag customers, filter broadcasts and open saved chats/parsed bills (v1.8.0)
 - **Editable message templates** — saved template CRUD + per-customer variable substitution in reply/broadcast/BUSY flows (v1.8.0)
+- **Live dashboard overview** — themed WhatsApp active state, current time, RAM and CPU cards (v1.9.0)
+- **Bill return dates + choice auto-reply** — bill date +100 days in history/bill cards, plus a 1–4 Location/Video Call Rules/Shop Time/Bill History menu for incoming customers (v1.9.0)
 - **PDF documents** — automatic BUSY bill PDFs plus dashboard/API PDF sending (v1.8.0)
 - **Photos** — send images via `/send?...&image=URL`, dashboard replies and broadcast (URL or file upload)
 - **STOP / START unsubscribe** — customer replies `STOP` (or `UNSUBSCRIBE`) → auto unsubscribed + confirmation message; BUSY messages, queue and broadcast skip them. Reply `START` (or `SUBSCRIBE`) → back on the list. Dashboard shows the unsubscribed list with manual resubscribe buttons.
@@ -187,6 +197,8 @@ Notes for BUSY:
 | `PAYMENT_UPI_ID` | `MSMAAMANASASAREEKUTHIR.eazypay@icici` | UPI ID encoded inside the payment QR (v1.4.0). |
 | `PAYMENT_PAYEE_NAME` | `MA MANASHA SAREE KUTHIR` | Payee name the customer's UPI app shows after scanning (v1.4.0). |
 | `PAYMENT_QR_ENABLED` | `true` | Set `false` to stop sending the payment QR after bills (v1.4.0). |
+| `SHOP_ADDRESS` | `Santipur Gobindapur Sonitala nearby Samiti ghorer samne` | Shop address shown on the dashboard, bill cards, payment captions and auto-replies (v1.9.0). |
+| `AUTO_REPLY_ENABLED` | `true` | Send the 1–4 choice menu + bill history after incoming customer messages; exact 1/2/3/4 replies return Location, Video Call Rules, Shop Time or Bill History. STOP/START and opted-out customers are excluded (v1.9.0). |
 | `KEEP_ALIVE` | `true` | Self-ping every 10 minutes to avoid Render free-tier sleep. |
 | `SESSION_DIR` | `./auth` | WhatsApp session folder. |
 | `LOG_LEVEL` | `warn` | Baileys log level (`info` for more detail). |
@@ -243,12 +255,12 @@ Since **v1.4.1** every `/logs` entry also stores `raw_params` — the exact para
 | `/customers/backup` | One-click full backup: customers + chats + STOP + tags/bills/schedules/deliveries as JSON download (v1.7.0/v1.8.0) |
 | `/customers/restore` | POST a backup JSON / CSV file — merge-restores everything after a redeploy (v1.7.0) |
 | `/customers/import` | POST a CSV file — import/merge the customer + broadcast list (v1.7.0) |
-| `/customers/history?number=..` | Saved chats + parsed bill history for one customer (v1.8.0) |
+| `/customers/history?number=..` | Saved chats + parsed bill history for one customer, including `returnDate`/`returnDateISO` and shop address (v1.8.0/v1.9.0) |
 | `/customers/tags` | POST `{number, tags}` to replace tags, or `{number, add, remove}` to edit them (v1.8.0) |
 | `/unsub` | List of unsubscribed customers (JSON) |
 | `/unsub/remove` | POST `{number}` — manually resubscribe a customer |
 | `/check?mobile=..` | Check whether a number is registered on WhatsApp |
-| `/status` | JSON connection status (includes `version`, `payment_qr`, `payment_upi_id`, `customers`, `unsubscribed`, `unread`) |
+| `/status` | JSON connection status plus `active`, `current_time`, `ram`, `cpu`, `system`, `shop_address` and `auto_reply` dashboard metrics (v1.9.0) |
 | `/qr` | JSON + QR image for login |
 | `/media/..` | Photos and PDF documents customers sent you (downloaded by the app) |
 | `/ping` | Health check |
@@ -285,3 +297,4 @@ node index.js
 9. শুধু "Thank You" টেমপ্লেট গেলে (বিল ডিটেইলস/QR না গেলে) বুঝতে হবে BUSY থেকে message টেক্সট আসছে না — BUSY-র SMS Configuration-এ Gateway URL-এ `&message=MSG` (আপনার BUSY যে placeholder দেখায়) আছে কিনা আর SMS body খালি কিনা চেক করুন। Dashboard Logs-এ এখন `raw_params` দেখায় BUSY আসলে কী কী প্যারামিটার পাঠাচ্ছে।
 10. **v1.7.0 Dashboard:** হেডারে থিম বাটন (Dark → Light → System), রিপ্লাই এখন অটো রিড (নীল টিক), চ্যাটে লেখা ড্রাফট অটো-সেভ হয়। **Customers** ট্যাবে কাস্টমার খোঁজা, rename, delete ও CSV ডাউনলোড; **💾 Backup download** দিয়ে সব কাস্টমার + পুরো চ্যাট হিস্ট্রি + STOP লিস্ট এক ফাইলে সেভ; deploy-র পরে **♻️ Restore from file** দিয়ে সেই ফাইল আপলোড করলে সব ফেরত আসে (merge, কেউ delete হয় না)। **Broadcast** ট্যাবে কাস্টমার লিস্ট CSV ডাউনলোড করে Excel-এ এডিট করে আবার ইমপোর্ট করা যায়।
 11. **v1.8.0:** **Broadcast** ট্যাবে Scheduled Broadcast দিয়ে date/time, numbers বা tags নির্বাচন করুন; **Reports** ট্যাবে analytics ও WhatsApp delivery report দেখুন। **Customers** ট্যাবে History/Tags এবং **Templates** ট্যাবে variable-সহ message template edit করুন; reply/broadcast/schedule-এ template ও PDF attach করুন। BUSY bill text-এ `files.busy.in` link থাকলে PDF স্বয়ংক্রিয়ভাবে document হিসেবে যায়।
+12. **v1.9.0:** Main dashboard-এ WhatsApp active state, live current time, RAM ও CPU cards দেখুন। **Customers → History**-তে bill date এবং **bill date + 100 days** return date দেখাবে। Incoming customer message-এ **1 Location, 2 Video Call Rules, 3 Shop Time, 4 Bill History** choice menu + saved bill history auto-reply যাবে; customer numeric reply দিলে সংশ্লিষ্ট detail পাবে। STOP/START ও opted-out customer বাদ থাকবে। Address পরিবর্তন করতে `SHOP_ADDRESS` env var ব্যবহার করুন।
