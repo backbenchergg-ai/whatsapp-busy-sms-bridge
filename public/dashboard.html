@@ -632,7 +632,7 @@ var labels = {
 };
 var activeTab = 'status';
 var selectedChat = null;   // contact key (number or lid:xxx)
-var autoSelectedChat = false; // automatic latest-chat selection; manual choices/drafts win
+var autoSelectedChat = false; // automatic latest-chat selection; drafts win on tab reopen
 var chatData = null;       // last /chats payload
 var bimg64 = null;         // broadcast photo base64
 var bpdf64 = null;         // broadcast PDF base64
@@ -695,7 +695,9 @@ function showTab(t) {
   if (t === 'chats') {
     // Open the most recent chat as soon as the tab is shown, including when
     // the first request is still loading. This keeps the menu/message visible.
-    if ((!selectedChat || autoSelectedChat) && chatData) {
+    if (chatData) {
+      // Reopening Replies shows the latest message even after another chat was
+      // previously selected. An active draft keeps the current chat instead.
       selectLatestChatForVisibility(true);
       renderChatList();
       renderMessages(true);
@@ -1352,11 +1354,21 @@ function markRead(number) {
   }).catch(function () {});
 }
 
+function hasReplyDraft() {
+  var ta = document.getElementById('replytext');
+  var file = document.getElementById('replyfile');
+  return Boolean(selectedChat && (
+    (replyActivityActive && replyActivityChat === selectedChat) ||
+    (ta && ta.value.trim()) ||
+    (file && file.files && file.files[0])
+  ));
+}
+
 function selectLatestChatForVisibility(forceLatest) {
-  if (activeTab !== 'chats') return false;
-  // A manually opened chat (or a chat with an active draft) stays selected.
-  // Automatic selections may follow a newer menu/message after a refresh.
-  if (selectedChat && !autoSelectedChat) return false;
+  if (activeTab !== 'chats' || hasReplyDraft()) return false;
+  // During ordinary refreshes a manually opened chat stays selected. Reopening
+  // the tab passes forceLatest so the newest menu/message is visible again.
+  if (selectedChat && !autoSelectedChat && !forceLatest) return false;
   var contacts = (chatData && chatData.contacts) || [];
   if (!contacts.length) return false;
   var latest = contacts.slice().sort(function (a, b) {

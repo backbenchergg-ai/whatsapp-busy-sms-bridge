@@ -70,7 +70,7 @@ Customer's WhatsApp  ->  1) bill details (stylish frame)
 
 ## What's new in v1.12.0
 
-- 📋 **Latest Replies are visible**: opening the Replies tab automatically opens the most recent conversation, so a newly sent menu or customer message is not hidden behind an empty chat pane. Automatic selections follow newer messages; a manually opened chat and an active reply draft are preserved.
+- 📋 **Latest Replies are visible**: opening the Replies tab automatically opens the most recent conversation, so a newly sent menu or customer message is not hidden behind an empty chat pane. Automatic selections follow newer messages; manual selection stays stable during refreshes, and an active reply draft is preserved when the tab is reopened.
 - 📞 **Confirmed video-call requests**: option **2** shows the Video Call Rules and asks for **CONFIRM**. Confirmation sends a fixed numbered preferred-time slot list; the customer replies with a slot number instead of free-text date/time input.
 - 🏷️ **Pending video status**: a valid slot selection sends a WhatsApp confirmation containing **pending video** and saves the same status/tag on the customer. It appears in Customers, customer History, chat data, and JSON backup/restore.
 - 🔘 **Persistent Auto Reply switch**: the Auto Reply Studio has an ON/OFF control for all general auto-replies, including the video-call flow. The choice is saved in `store.json` and backup/restore; manual Dashboard replies and BUSY bill messages are unaffected. The existing two-minute menu session and duplicate suppression are unchanged.
