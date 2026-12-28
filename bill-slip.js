@@ -503,24 +503,24 @@ async function createFilledBillPdf(input, options) {
   drawBaseline(bill.productAmount ? '₹ ' + bill.productAmount : '₹ ____________', 216.212, 331.2472, 14.9748, 126.208, 'left', fonts.monoBold);
   drawBaseline(bill.amount ? '₹ ' + bill.amount : '₹ ____________', 200.940, 396.0384, 16.6387, 140.231, 'left', fonts.monoBold);
 
-  // Shop GST is static bill-slip information. Keep it in the blank top-right
-  // header area so the original customer, invoice, product and barcode layout
-  // remains unchanged.
-  drawBaseline('GST: ' + GST_NUMBER, 580, 78.5585, 10, 190, 'right', fonts.latinBold);
+  // Keep the required GST inside the supplied invoice border. The original
+  // header has no dedicated GST row, so use the small clear strip above the
+  // shop title rather than printing outside the page design.
+  drawBaseline('GST: ' + GST_NUMBER, 347.0, 27.0, 7.5, 130, 'right', fonts.latinBold);
 
   // The original linear barcode carries the invoice/reference, not the old
-  // self-contained QR payload. Draw bwip-js's SVG paths as vectors: a raster
-  // image stretched into this band loses narrow bars and can become unscannable
-  // at normal PDF preview resolutions. The wider band and generous quiet zone
-  // keep the Code128 readable while the other bill fields stay in place.
+  // self-contained QR payload. Its supplied footprint is 278.9391 x 54.2394
+  // points. Draw bwip-js's vertical SVG strokes as exact PDF rectangles so the
+  // bars fill that footprint without raster resampling or a shorter SVG height.
   const barcodeSource = clean(bill.invoice || bill.id || 'MMSK-BILL', 80);
   const barcodeText = /^[\x20-\x7E]+$/.test(barcodeSource) ? barcodeSource : 'MMSK-BILL';
   const barcodeSvg = await bwip.toSVG({
     bcid: 'code128', text: barcodeText, scaleX: 2, scaleY: 2, height: 9,
-    includetext: false, backgroundcolor: 'ffffff', paddingwidth: 30, paddingheight: 0,
+    // Ten source modules on each side provide the Code128 quiet zone.
+    includetext: false, backgroundcolor: 'ffffff', paddingwidth: 10, paddingheight: 0,
   });
   const barcodeRect = opts.barcodeRect || {
-    x: 49.1892, top: 496.8759, width: 540, height: 54.2394,
+    x: 49.1892, top: 496.8759, width: 278.9391, height: 54.2394,
   };
   const barcodeY = page.getHeight() - barcodeRect.top - barcodeRect.height;
   page.drawRectangle({ x: barcodeRect.x, y: barcodeY, width: barcodeRect.width, height: barcodeRect.height, color: rgb(1, 1, 1) });
@@ -528,22 +528,36 @@ async function createFilledBillPdf(input, options) {
   if (!viewBox) throw new Error('BARCODE_SVG_INVALID');
   const svgWidth = Number(viewBox[1]);
   const svgHeight = Number(viewBox[2]);
-  const barcodeScale = Math.min(barcodeRect.width / svgWidth, barcodeRect.height / svgHeight);
-  const barcodeX = barcodeRect.x + (barcodeRect.width - svgWidth * barcodeScale) / 2;
-  const barcodeBaseline = barcodeY + (barcodeRect.height + svgHeight * barcodeScale) / 2;
+  if (!svgWidth || !svgHeight) throw new Error('BARCODE_SVG_INVALID');
+  const barcodeScaleX = barcodeRect.width / svgWidth;
   const barcodePaths = barcodeSvg.match(/<path\b[^>]*>/g) || [];
-  let barcodePathCount = 0;
+  let barcodeBarCount = 0;
   for (const pathTag of barcodePaths) {
     const pathData = /\bd="([^"]+)"/.exec(pathTag);
     if (!pathData) continue;
     const strokeWidth = Number((/stroke-width="([\d.]+)"/.exec(pathTag) || [])[1] || 1);
-    page.drawSvgPath(pathData[1], {
-      x: barcodeX, y: barcodeBaseline, scale: barcodeScale,
-      borderColor: ink, borderWidth: strokeWidth,
-    });
-    barcodePathCount += 1;
+    const segmentPattern = /M\s*([\d.]+)\s+([\d.]+)\s*L\s*([\d.]+)\s+([\d.]+)/g;
+    let segment;
+    while ((segment = segmentPattern.exec(pathData[1]))) {
+      const x1 = Number(segment[1]);
+      const y1 = Number(segment[2]);
+      const x2 = Number(segment[3]);
+      const y2 = Number(segment[4]);
+      if (Math.abs(x1 - x2) > 0.001 || Math.abs(y1 - y2) < 0.001) continue;
+      const barWidth = strokeWidth * barcodeScaleX;
+      const barX = barcodeRect.x + (x1 - strokeWidth / 2) * barcodeScaleX;
+      // SVG's y-axis points down; PDF's points up. Preserve the line's full
+      // vertical extent while mapping it into the original barcode footprint.
+      const pdfY1 = barcodeY + (1 - y1 / svgHeight) * barcodeRect.height;
+      const pdfY2 = barcodeY + (1 - y2 / svgHeight) * barcodeRect.height;
+      page.drawRectangle({
+        x: barX, y: Math.min(pdfY1, pdfY2), width: barWidth,
+        height: Math.abs(pdfY2 - pdfY1), color: ink,
+      });
+      barcodeBarCount += 1;
+    }
   }
-  if (!barcodePathCount) throw new Error('BARCODE_SVG_INVALID');
+  if (!barcodeBarCount) throw new Error('BARCODE_SVG_INVALID');
   drawBaseline('*' + barcodeText + '*', barcodeRect.x + barcodeRect.width / 2, 568.2632, 12.4790, barcodeRect.width - 20, 'center', fonts.monoBold);
 
   pdf.setTitle('MA MANASHA SAREE KUTHIR - Bill Slip');
