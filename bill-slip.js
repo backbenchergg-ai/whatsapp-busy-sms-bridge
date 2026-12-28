@@ -29,6 +29,7 @@ const QR_PREFIX = 'MMSK-BILL:v1:';
 const EXCHANGE_PERCENT = 20;
 const EXCHANGE_WINDOW_DAYS = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const GST_NUMBER = '19BKRPM5139E1ZR';
 
 // Read values from the text of a BUSY bill PDF, not only from message
 // parameters. This also lets the Dashboard use the same parser for uploads.
@@ -502,23 +503,48 @@ async function createFilledBillPdf(input, options) {
   drawBaseline(bill.productAmount ? '₹ ' + bill.productAmount : '₹ ____________', 216.212, 331.2472, 14.9748, 126.208, 'left', fonts.monoBold);
   drawBaseline(bill.amount ? '₹ ' + bill.amount : '₹ ____________', 200.940, 396.0384, 16.6387, 140.231, 'left', fonts.monoBold);
 
+  // Shop GST is static bill-slip information. Keep it in the blank top-right
+  // header area so the original customer, invoice, product and barcode layout
+  // remains unchanged.
+  drawBaseline('GST: ' + GST_NUMBER, 580, 78.5585, 10, 190, 'right', fonts.latinBold);
+
   // The original linear barcode carries the invoice/reference, not the old
-  // self-contained QR payload. bwip-js emits an opaque white PNG with a quiet
-  // zone; the 420x80 test image has almost the original rectangle's aspect.
+  // self-contained QR payload. Draw bwip-js's SVG paths as vectors: a raster
+  // image stretched into this band loses narrow bars and can become unscannable
+  // at normal PDF preview resolutions. The wider band and generous quiet zone
+  // keep the Code128 readable while the other bill fields stay in place.
   const barcodeSource = clean(bill.invoice || bill.id || 'MMSK-BILL', 80);
   const barcodeText = /^[\x20-\x7E]+$/.test(barcodeSource) ? barcodeSource : 'MMSK-BILL';
-  const barcodePng = await bwip.toBuffer({
-    bcid: 'code128', text: barcodeText, scaleX: 2, scaleY: 2, height: 14,
-    includetext: false, backgroundcolor: 'ffffff', paddingwidth: 5, paddingheight: 0,
+  const barcodeSvg = await bwip.toSVG({
+    bcid: 'code128', text: barcodeText, scaleX: 2, scaleY: 2, height: 9,
+    includetext: false, backgroundcolor: 'ffffff', paddingwidth: 30, paddingheight: 0,
   });
-  const barcodeImage = await pdf.embedPng(barcodePng);
   const barcodeRect = opts.barcodeRect || {
-    x: 49.1892, top: 496.8759, width: 278.9391, height: 54.2394,
+    x: 49.1892, top: 496.8759, width: 540, height: 54.2394,
   };
   const barcodeY = page.getHeight() - barcodeRect.top - barcodeRect.height;
   page.drawRectangle({ x: barcodeRect.x, y: barcodeY, width: barcodeRect.width, height: barcodeRect.height, color: rgb(1, 1, 1) });
-  page.drawImage(barcodeImage, { x: barcodeRect.x, y: barcodeY, width: barcodeRect.width, height: barcodeRect.height });
-  drawBaseline('*' + barcodeText + '*', 188.66, 568.2632, 12.4790, 250, 'center', fonts.monoBold);
+  const viewBox = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(barcodeSvg);
+  if (!viewBox) throw new Error('BARCODE_SVG_INVALID');
+  const svgWidth = Number(viewBox[1]);
+  const svgHeight = Number(viewBox[2]);
+  const barcodeScale = Math.min(barcodeRect.width / svgWidth, barcodeRect.height / svgHeight);
+  const barcodeX = barcodeRect.x + (barcodeRect.width - svgWidth * barcodeScale) / 2;
+  const barcodeBaseline = barcodeY + (barcodeRect.height + svgHeight * barcodeScale) / 2;
+  const barcodePaths = barcodeSvg.match(/<path\b[^>]*>/g) || [];
+  let barcodePathCount = 0;
+  for (const pathTag of barcodePaths) {
+    const pathData = /\bd="([^"]+)"/.exec(pathTag);
+    if (!pathData) continue;
+    const strokeWidth = Number((/stroke-width="([\d.]+)"/.exec(pathTag) || [])[1] || 1);
+    page.drawSvgPath(pathData[1], {
+      x: barcodeX, y: barcodeBaseline, scale: barcodeScale,
+      borderColor: ink, borderWidth: strokeWidth,
+    });
+    barcodePathCount += 1;
+  }
+  if (!barcodePathCount) throw new Error('BARCODE_SVG_INVALID');
+  drawBaseline('*' + barcodeText + '*', barcodeRect.x + barcodeRect.width / 2, 568.2632, 12.4790, barcodeRect.width - 20, 'center', fonts.monoBold);
 
   pdf.setTitle('MA MANASHA SAREE KUTHIR - Bill Slip');
   pdf.setAuthor('MA MANASHA SAREE KUTHIR');
