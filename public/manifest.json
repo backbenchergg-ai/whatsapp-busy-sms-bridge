@@ -1,0 +1,15 @@
+{
+  "name": "MMSK WhatsApp Gateway",
+  "short_name": "MMSK Bridge",
+  "description": "BUSY billing to WhatsApp message bridge for MA MANASHA SAREE KUTHIR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b141a",
+  "theme_color": "#0b141a",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
